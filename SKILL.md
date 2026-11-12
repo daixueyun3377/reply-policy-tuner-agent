@@ -102,10 +102,9 @@ npm 包名：`@roll-agent/reply-policy-tuner-agent`
 
 ### L4 Judge（默认启用）
 
-- `submit_evaluate_policy_patch` **默认启用 Judge**（`judgeEnabled` 省略或为 `true`）
-- **禁止**无故传 `judgeEnabled: false`（除非 token 无 `reply-policy:judge` scope 且会 403）
-- Judge 是否执行：看返回 `cases[].judge.rationale` 是否有内容；勿仅凭 summary 猜
-- Token 须含 `reply-policy:judge` scope（`diagnostic_status` → `.ras.authContext.scopes` 可查）
+- `submit_evaluate_policy_patch` 默认启用 Judge（模型裁判）。在 `roll.config.yaml` 注入的 `REPLY_POLICY_TUNER_POLICY_JSON` 中设置 `"judgeEnabled": false` 可关闭
+- 关闭后评估摘要将该项标为「未执行」，仍执行硬规则和事实校验
+- 启用时令牌须含 `reply-policy:judge` 权限（`diagnostic_status` → `.ras.authContext.scopes` 可查）
 
 ### 评估性能约束（必读）
 
@@ -385,7 +384,7 @@ Schema：`roll agent tools reply-policy-tuner-agent --json`
 4. `preview_policy_effect` + `format_policy_preview` → 展示**策略修改内容** + **新旧话术对比**
    → 提示运营回复「确认评估」继续，或直接说明调整内容；**在此停顿等文字确认**
    → 选「继续改」→ 回到第 2 步重新生成 patch
-5. [运营确认评估后] `submit_evaluate_policy_patch`（须 `recruiterUsername`；**`judgeEnabled: true`**）→ 展示评估摘要
+5. [运营确认评估后] `submit_evaluate_policy_patch` → 展示评估摘要
 6. 按 `orchestration.action` 向运营解释（本次新增硬阻断 / 历史问题告警 / Judge 告警 / 可发布）
 7. **仅**在 orchestration 允许且 Tool 门禁会通过时，调用 `update_policy` 获取文字保存确认；用户回复「确认保存」后重试 → `get_policy` 验证
 
@@ -431,6 +430,7 @@ Schema：`roll agent tools reply-policy-tuner-agent --json`
 - `REPLY_POLICY_TUNER_POLICY_JSON`（可选）：Tool 级确认策略，影响编排行为：
   - `approvalTtlMs`：`needs_confirmation` approval ID 有效期（毫秒，默认 5 分钟）
   - `evaluateGateTtlMs`：evaluate 门禁记录有效期（毫秒，默认 15 分钟）；须覆盖 evaluate→展示→确认→写入 的完整窗口
+  - `judgeEnabled`：模型裁判开关，默认 `true`，设为 `false` 关闭
   - `tools`：各 tool 的 policy（`log` / `confirm` / `deny`）
 - 勿依赖 `REPLY_POLICY_TUNER_PREVIEW_RECRUITER_USERNAME` 作为生产路径
 

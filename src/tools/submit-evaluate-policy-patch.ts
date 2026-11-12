@@ -11,6 +11,7 @@ import {
   deriveEvaluationOrchestration,
 } from "../presentation/evaluation-orchestration.ts";
 import { formatEvaluationSummaryMarkdown } from "../presentation/evaluation-summary.ts";
+import { getTunerPolicy } from "../policy.ts";
 import { evaluatePolicyPatch, isReplyAuthorityTimeout } from "../services/reply-authority-client.ts";
 import { hashPolicyPatch, recordEvaluatePublishGate } from "../evaluate-publish-gate.ts";
 import { translateRasHttpError } from "../ras-errors.ts";
@@ -94,6 +95,7 @@ export const submitEvaluatePolicyPatchTool = defineTool({
   output: SubmitEvaluatePolicyPatchOutputSchema,
   execute: async (input, ctx) => {
     ctx.logger.info(`Submitting evaluate policy patch for tenant: ${input.tenantId}`);
+    const { judgeEnabled } = getTunerPolicy();
 
     const { cases: firstAttemptCases, capped: cappedBeforeFirstAttempt } = capCasesForFirstAttempt(
       input.cases,
@@ -117,7 +119,7 @@ export const submitEvaluatePolicyPatchTool = defineTool({
               target: c.input.target,
             },
           })),
-          judge: { enabled: true },
+          judge: { enabled: judgeEnabled },
         });
       } finally {
         console.timeEnd(evaluateTimerLabel(attempt));
@@ -214,7 +216,10 @@ export const submitEvaluatePolicyPatchTool = defineTool({
       summary: data.summary,
       recommendedForPublish: data.summary.recommendedForPublish,
       orchestration,
-      evaluationSummaryMarkdown: formatEvaluationSummaryMarkdown(data, scopeOptions),
+      evaluationSummaryMarkdown: formatEvaluationSummaryMarkdown(data, {
+        ...scopeOptions,
+        judgeEnabled,
+      }),
       warnings: [
         ...preAttemptWarnings,
         ...degradedNotice,

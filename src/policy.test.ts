@@ -48,8 +48,14 @@ describe("reply-policy-tuner tool policy", () => {
     setApprovalStoreDirForTests(tempDir);
   }
 
-  it("returns needs_confirmation for reset_policy without approval", async () => {
+  it("keeps default confirmation policies when only Judge is disabled", async () => {
     await useTempApprovalStore();
+    const policy = loadTunerPolicyFromEnv({
+      REPLY_POLICY_TUNER_POLICY_JSON: '{"judgeEnabled": false}',
+    });
+    assert.equal(policy.judgeEnabled, false);
+    assert.equal(policy.tools["update_policy"]?.policy, "confirm");
+    setTunerPolicy(policy);
     await assert.rejects(
       () =>
         assertTunerToolAllowed(createTestContext(), {
@@ -141,10 +147,12 @@ describe("reply-policy-tuner tool policy", () => {
   });
 
   it("preserves explicit update_policy deny configuration", () => {
-    setTunerPolicy({
-      tools: { update_policy: { policy: "deny" } },
+    const policy = loadTunerPolicyFromEnv({
+      REPLY_POLICY_TUNER_POLICY_JSON: '{"tools":{"update_policy":{"policy":"deny"}}}',
     });
 
+    assert.equal(policy.judgeEnabled, true);
+    setTunerPolicy(policy);
     assert.equal(resolveUpdatePolicyApprovalPolicy(), "deny");
   });
 });

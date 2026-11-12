@@ -87,7 +87,7 @@ switch (ev.orchestration.action) {
 
 调用 `build_evaluate_cases` 时必须把 `preview_policy_effect.sampleMessage` 原样传入 `previewSampleMessage`；Tool 会拒绝 primary 使用其他候选人问题。
 
-Judge 默认启用（`judgeEnabled` 省略或为 `true`）；显式传 `judgeEnabled=false` 时 L4 不调用，`judgeRecommendedForPublish` 视为通过。须 token 具备 `reply-policy:judge` scope。
+Judge（模型裁判）默认启用，启用时令牌须具备 `reply-policy:judge` 权限。在 `roll.config.yaml` 注入的 `REPLY_POLICY_TUNER_POLICY_JSON` 中设置 `"judgeEnabled": false` 可关闭。关闭后摘要标为「未执行」，硬规则和事实校验继续参与发布判断。
 
 ### validate / preview / evaluate / update 分工（必读）
 

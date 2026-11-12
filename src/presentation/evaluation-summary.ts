@@ -86,7 +86,7 @@ function partitionByBaseline<T>(
  */
 export function formatEvaluationSummaryMarkdown(
   data: EvaluatePatchResponse,
-  options: EvaluationCaseScopeOptions = {},
+  options: EvaluationCaseScopeOptions & { judgeEnabled?: boolean } = {},
 ): string {
   const { summary } = data;
   const orchestration = deriveEvaluationOrchestration(data, options);
@@ -107,6 +107,9 @@ export function formatEvaluationSummaryMarkdown(
   const effectiveResult = orchestration.publishBlocked
     ? "❌ 本次修改存在新增阻塞问题，暂不可保存"
     : "✅ 本次修改未新增阻塞问题，可进入保存确认";
+  const judgeRow = options.judgeEnabled === false
+    ? "| L4 Frozen Rubric Judge | 未执行 | 配置已关闭模型裁判 |"
+    : `| L4 Frozen Rubric Judge | ${gateResultLabel(summary.judgeRecommendedForPublish, false)} | 未通过时展示 warning，由用户决定是否仍发布 |`;
 
   const lines = [
     "### 策略评估结果",
@@ -123,7 +126,7 @@ export function formatEvaluationSummaryMarkdown(
     "| --- | --- | --- |",
     `| L1 Hard Gate | ${gateResultLabel(!gateDecision.hardBlocked, gateDecision.hardBlocked)} | 只有本次 patch 新增问题才阻断 |`,
     `| L3 Fact Verification | ${gateResultLabel(!gateDecision.factBlocked, gateDecision.factBlocked)} | primary/related 新增问题阻断；general 新增问题只告警 |`,
-    `| L4 Frozen Rubric Judge | ${gateResultLabel(summary.judgeRecommendedForPublish, false)} | 未通过时展示 warning，由用户决定是否仍发布 |`,
+    judgeRow,
     `| 硬性可发布（Hard+Fact） | ${orchestration.mandatoryPublishReady ? "✅ 是" : "❌ 否"} | 与 Judge 无关的发布前置条件 |`,
     `| 本次目标样本数 | ${String(summary.primaryCases)} | |`,
     `| 关联回归样本数 | ${String(relatedRegressionCases)} | |`,

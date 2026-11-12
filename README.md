@@ -46,7 +46,7 @@
 - **Evaluate 门禁**：评估成功后须在 TTL 内（默认 15 分钟）方可 `update_policy`
 - **编排信号**：`submit_evaluate_policy_patch` 返回 `orchestration.action`
 - **聚焦评估**：固定 1 条 primary + 1～2 条 regression，默认 1 条 related（修改相关）+ 1 条 general（通用观察）
-- **Judge 固定开启**：Hard Gate + Fact Verification + Frozen Rubric Judge
+- **Judge（模型裁判）默认开启，可通过配置关闭**。评估始终执行硬规则和事实校验
 - **两次文字确认**：预览后回复「确认评估」；评估后回复「确认保存」或「取消」，不依赖按钮
 - **运营可读输出**：`operatorSummary`、`evaluationSummaryMarkdown`、对比表
 
@@ -131,14 +131,23 @@ roll ask "评估并修改回复策略，先查账号再 evaluate" --json
 | `REPLY_AUTHORITY_BEARER_TOKEN` | 是 | Bearer Token |
 | `REPLY_AUTHORITY_TIMEOUT_MS` | 否 | 一般请求超时，默认 `30000` ms；示例中为 `120000` |
 | `REPLY_AUTHORITY_EVALUATE_TIMEOUT_MS` | 否 | 默认 `60000` ms |
-| `REPLY_POLICY_TUNER_POLICY_JSON` | 否 | Tool 策略、`approvalTtlMs`、`evaluateGateTtlMs` |
+| `REPLY_POLICY_TUNER_POLICY_JSON` | 否 | 工具策略、确认和门禁有效期，以及 `judgeEnabled`（模型裁判开关，默认开启） |
 | `REPLY_POLICY_TUNER_EVALUATE_GATE_DIR` | 否 | 门禁存储目录（默认 `~/.roll-agent/...`） |
 | `REPLY_POLICY_TUNER_APPROVAL_DIR` | 否 | `needs_confirmation` 批准目录 |
 | `REPLY_POLICY_TUNER_PREVIEW_RECRUITER_USERNAME` | 否 | 仅作后备；生产应由编排层传入 `recruiterUsername` |
 
 Roll 环境声明：[`references/env.yaml`](./references/env.yaml)。
 
-**常用 scope**（`diagnostic_status` 可查）：`reply-policy:read`、`validate`、`preview`、`write`；Judge 需 `reply-policy:judge`。
+如需关闭模型裁判，在 `roll.config.yaml` 对应的环境变量配置中加入下面一行。该变量已有其他配置时，将 `"judgeEnabled": false` 合并进原 JSON。
+
+```yaml
+agents:
+  env:
+    reply-policy-tuner-agent:
+      REPLY_POLICY_TUNER_POLICY_JSON: '{"judgeEnabled": false}'
+```
+
+常用权限可通过 `diagnostic_status` 查看，包括 `reply-policy:read`、`validate`、`preview`、`write`。开启模型裁判时还需要 `reply-policy:judge`。
 
 ## Tools
 
@@ -149,7 +158,7 @@ Roll 环境声明：[`references/env.yaml`](./references/env.yaml)。
 | `validate_patch` | 校验补丁；diff + warnings |
 | `resolve_recruiter_binding` | BOSS 账号 ↔ 租户（含权限校验） |
 | `build_evaluate_cases` | 用 preview 的 `sampleMessage` 锁定唯一目标 primary，拼装聚焦 evaluate 请求 |
-| `submit_evaluate_policy_patch` | 双路回放 + Judge；写入门禁；返回 `orchestration` |
+| `submit_evaluate_policy_patch` | 双路回放和可配置的模型裁判，写入门禁并返回 `orchestration`（编排结论） |
 | `preview_policy_effect` | 单条话术预览 |
 | `format_policy_preview` | 合并运营可读 Markdown |
 | `update_policy` | 局部写入（evaluate 门禁 + 强制文字保存确认；显式 `deny` 仍优先） |

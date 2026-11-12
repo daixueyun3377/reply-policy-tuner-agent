@@ -21,16 +21,15 @@ export const TunerPolicyConfigSchema = z.object({
   approvalTtlMs: z.number().int().positive().max(3_600_000).default(300_000),
   /** evaluate gate 记录有效期（毫秒）；默认 15 分钟，留足 evaluate→展示→确认→写入 的完整窗口 */
   evaluateGateTtlMs: z.number().int().positive().max(3_600_000).default(900_000),
-  tools: z.record(TunerToolPolicyEntrySchema).default({}),
+  judgeEnabled: z.boolean().default(true),
+  tools: z.record(TunerToolPolicyEntrySchema).default({
+    reset_policy: { policy: "confirm" },
+    update_policy: { policy: "confirm" },
+  }),
 });
 export type TunerPolicyConfig = z.infer<typeof TunerPolicyConfigSchema>;
 
-const DEFAULT_TUNER_POLICY = TunerPolicyConfigSchema.parse({
-  tools: {
-    reset_policy: { policy: "confirm" },
-    update_policy: { policy: "confirm" },
-  },
-});
+const DEFAULT_TUNER_POLICY = TunerPolicyConfigSchema.parse({});
 
 let currentPolicy = DEFAULT_TUNER_POLICY;
 
