@@ -1,5 +1,6 @@
 node_modules/
 dist/
+roll-agent-reply-policy-tuner-agent-*.tgz
 coverage/
 *.tsbuildinfo
 .DS_Store
