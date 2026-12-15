@@ -88,7 +88,7 @@ export function prepareEvaluateCases(
 export const buildEvaluateCasesTool = defineTool({
   name: "build_evaluate_cases",
   description:
-    "根据 recruiterUsername 拼装聚焦评估用例。必须且只能有 1 个 primary，并复用本次 preview 或用户明确提出的问题；必须提供 1～2 个 regression，至少 1 个 regressionScope=related。默认生成 1 个 related（与修改相关）+ 1 个 general（地点、薪资等通用观察），并把 related 放在 general 前。related 中 patch 新增的 Hard/Fact 问题可阻塞；general 中新增 Hard 问题阻塞、新增 Fact 问题只告警。相关性由 Agent 根据用户意图和完整 patch 语义判断，不写关键词正则。输出可直接传给 submit_evaluate_policy_patch。",
+    "根据 recruiterUsername 拼装聚焦评估用例。必须且只能有 1 个 primary，并复用本次 preview 或用户明确提出的问题；必须提供 1～2 个 regression，至少 1 个 regressionScope=related。默认生成 1 个 related（与修改相关）+ 1 个 general（地点、薪资等通用观察），并把 related 放在 general 前。任何草稿不可交付或终稿硬违规均阻断。新增事实问题在关联回归阻断，通用回归只告警。相关性由 Agent 根据用户意图和完整 patch 语义判断，不写关键词正则。输出可直接传给 submit_evaluate_policy_patch。",
   input: BuildEvaluateCasesInputSchema,
   output: BuildEvaluateCasesOutputSchema,
   execute: async (input, ctx) => {

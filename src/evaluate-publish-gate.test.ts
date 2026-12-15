@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { setApprovalStoreDirForTests } from "./tool-action-approval.ts";
+import { updatePolicyTool } from "./tools/update-policy.ts";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -29,6 +31,7 @@ describe("evaluate publish gate", () => {
   let tempDir = "";
 
   afterEach(async () => {
+    setApprovalStoreDirForTests(undefined);
     setEvaluateGateStoreDirForTests(undefined);
     resetTunerPolicyForTests();
     if (tempDir.length > 0) {
@@ -45,6 +48,38 @@ describe("evaluate publish gate", () => {
       tools: { update_policy: { policy: "log" } },
     });
   }
+
+  it("升级前的资格不能保存，重新评估后必须重新确认", async () => {
+    await useTempStore();
+    setApprovalStoreDirForTests(join(tempDir, "approvals"));
+    const input = { tenantId: "tenant", basePolicyVersion: "v1", patch: {}, reason: "测试" };
+    const record = {
+      tenantId: input.tenantId, basePolicyVersion: input.basePolicyVersion,
+      patchDigest: hashPolicyPatch(input.patch), recommendedForPublish: true,
+      hardRecommendedForPublish: true, factRecommendedForPublish: true,
+      publishBlocked: false, orchestrationAction: "ready_to_publish" as const,
+      evaluatedAtMs: Date.now() - 1000, draftPolicyVersion: "v2",
+    };
+    await writeFile(join(tempDir, `tenant_v1_${record.patchDigest}.json`), JSON.stringify(record));
+    await assert.rejects(assertEvaluatePublishGateAllowsUpdate(input), /还没有完成评估/);
+    await recordEvaluatePublishGate(record);
+    const ctx = {
+      llm: { generateText: async () => "" },
+      logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+    };
+    let id = "";
+    await assert.rejects(updatePolicyTool.execute(input, ctx), (error: unknown) => {
+      assert.ok(error instanceof StructuredToolError);
+      assert.equal(error.payload.code, "needs_confirmation");
+      id = (error.payload.details?.["approvalRequest"] as { id: string }).id;
+      return true;
+    });
+    await recordEvaluatePublishGate({ ...record, evaluatedAtMs: Date.now() });
+    await assert.rejects(
+      updatePolicyTool.execute({ ...input, toolActionApproval: { id } }, ctx),
+      /重新展示对比并再次确认/,
+    );
+  });
 
   it("allows update when hard and fact gates pass", async () => {
     await useTempStore();

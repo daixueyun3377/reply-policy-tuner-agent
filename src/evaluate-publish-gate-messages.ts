@@ -22,7 +22,7 @@ export function buildEvaluatePublishGateUserMessage(input: {
     case "mismatch":
       return "当前要保存的内容和刚才评估时不一致。请用同一套修改重新评估，通过后再保存。";
     case "hard_block":
-      return "这次改动还没通过安全评估，暂时不能写入。评估中发现了必须修正的问题（例如违反硬性规则，或回复内容与事实不符），请先调整修改方案并重新评估。";
+      return "这次改动还没通过安全评估，暂时不能写入。请先排查草稿交付失败、终稿硬违规或事实不符的原因，再重新评估。";
     case "not_recommended":
       return "这次改动还没通过硬性安全校验或事实核对，暂时不能写入。请先根据评估结果调整修改方案，重新评估通过后再保存。";
   }

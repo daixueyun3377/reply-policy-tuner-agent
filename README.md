@@ -215,7 +215,7 @@ reply-policy-tuner-agent/
 ### 发布门禁（`update_policy` 不可绕过）
 
 1. 对同一 `tenantId`、`basePolicyVersion`、`patch` 成功执行 `submit_evaluate_policy_patch`
-2. `publishBlocked === false`；新增 Hard 始终阻塞，新增 Fact 仅在 primary/related 中阻塞
+2. `publishBlocked === false`；草稿失败或终稿硬违规始终阻塞，新增 Fact 仅在 primary/related 中阻塞
 3. 门禁记录在 `evaluateGateTtlMs` 内有效（默认 15 分钟）
 4. 写入的 patch 与最近一次 evaluate 完全一致
 
@@ -223,7 +223,7 @@ reply-policy-tuner-agent/
 
 | 值 | 含义 |
 |----|------|
-| `rollback_to_propose` | Hard / Fact 硬阻断，须改 patch 后重评 |
+| `rollback_to_propose` | 排查交付、硬规则或事实问题后重评 |
 | `decide_with_warnings` | 本次无新增 Hard/Fact 阻塞，展示 Judge 告警后可请求文字保存确认 |
 | `ready_to_publish` | 评估通过，展示结果后请求文字保存确认 |
 
@@ -231,8 +231,9 @@ reply-policy-tuner-agent/
 
 - 固定 **1 条 primary**，必须复用本次 preview 或用户明确提出的问题
 - 必须有 **1～2 条 regression**，至少 1 条 related；默认生成 1 条 related + 1 条 general
-- primary/related 中新增 Hard/Fact 问题可阻塞；general 中新增 Hard 阻塞、新增 Fact 只告警
-- 所有样本都采用 base/draft 增量判定；历史已有问题只告警
+- 目标与关联样本新增事实问题阻断，通用回归新增事实问题只告警。历史事实和旧版历史标签不能抵消草稿失败。
+- `caseDiagnostics`（逐条诊断）区分初稿、改写、终稿建议、失败阶段与检索原因。初稿问题和建议不单独阻断。
+- 0.3.0 升级后，待保存的修改须重新评估并确认。确认仅对该次评估有效，已保存的策略无需重提。
 - 超时：优先保留目标 primary + 1 条 related regression 重试一次；仍失败则报错
 
 ## 本地开发

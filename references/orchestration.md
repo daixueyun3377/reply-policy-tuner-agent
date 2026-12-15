@@ -19,7 +19,7 @@
 | 字段 | 含义 |
 |------|------|
 | `orchestration.action` | `rollback_to_propose` \| `decide_with_warnings` \| `ready_to_publish` |
-| `orchestration.publishBlocked` | 任一样本出现新增 Hard，或 primary/related 样本出现新增 Fact 时为 true |
+| `orchestration.publishBlocked` | 任一草稿不可交付、终稿出现硬违规，或 primary/related 样本出现新增 Fact 时为 true |
 | `orchestration.mandatoryPublishReady` | 本次修改未新增上述阻塞（与 Judge 无关） |
 | `orchestration.judgeAdvisoryOnly` | 仅 Judge/回归告警，Hard+Fact 已通过 |
 | `orchestration.guidance` | 一句话编排指引 |
@@ -31,8 +31,8 @@
 submit_evaluate_policy_patch 返回后：
 
 IF orchestration.action == "rollback_to_propose"
-  → 展示 Hard Gate / Fact blocking 原因
-  → 回到 Propose（重新生成 patch）→ validate_patch → evaluate → preview
+  → 展示逐条失败阶段、终稿硬违规或事实阻断原因
+  → 排查失败原因，若需修改策略则重新校验、预览并确认后评估
   → 不得 update_policy
 
 ELSE IF orchestration.action == "decide_with_warnings"
@@ -75,13 +75,13 @@ switch (ev.orchestration.action) {
 
 | 层 | 失败时 | 能否请求保存确认 |
 |----|--------|------------------------|
-| L1 Hard Gate（本次 patch 新增） | `rollback_to_propose` | **否** |
+| 草稿不可交付或终稿硬违规 | `rollback_to_propose` | **否** |
 | L3 Fact Verification（primary/related 中本次新增） | `rollback_to_propose` | **否** |
 | L3 Fact Verification（general 中本次新增） | warning | **是**（Hard 通过时） |
 | L3 nonBlockingIssues | 展示 warning，可继续迭代 patch | 视 Hard+Fact 而定 |
 | L4 Judge（enabled） | `decide_with_warnings` | **是**（本次无新增 Hard/Fact 阻塞） |
 
-所有样本都采用增量判定：base 与 draft 中都存在的问题属于历史问题，只展示 warning。新增 Hard Gate 违规始终阻断；新增 Fact blocking issue 仅在 primary 或 related regression 中阻断，在 general regression 中只告警。
+草稿失败和终稿硬违规优先阻断。基线失败、初稿问题、改写成功、终稿建议与回归提醒不单独阻断。旧版历史标签及历史事实仅提醒。新增 Fact blocking issue 仅在 primary 或 related regression 中阻断，在 general regression 中只告警。
 
 首次评估固定为 1 条本次目标 primary（复用 preview/用户问题）+ 1～2 条 regression，至少 1 条 `related（修改相关）`；默认生成 1 条 related + 1 条 `general（通用观察）`。general 可覆盖地点、薪资等场景，其新增事实问题只告警。相关性由 Agent 根据用户意图和完整 patch 语义判断，不写关键词正则。
 

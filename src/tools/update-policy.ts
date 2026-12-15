@@ -48,7 +48,7 @@ export const updatePolicyTool = defineTool({
   execute: async (input, ctx) => {
     ctx.logger.info(`Updating reply policy for tenant: ${input.tenantId}`);
 
-    await assertEvaluatePublishGateAllowsUpdate({
+    const evaluatedAtMs = await assertEvaluatePublishGateAllowsUpdate({
       tenantId: input.tenantId,
       basePolicyVersion: input.basePolicyVersion,
       patch: input.patch,
@@ -56,7 +56,7 @@ export const updatePolicyTool = defineTool({
 
     // Tool policy guard
     const digest = createHash("sha256")
-      .update(`${input.tenantId}:${input.basePolicyVersion}:${JSON.stringify(input.patch)}:${input.reason}`)
+      .update(`${evaluatedAtMs}:${input.tenantId}:${input.basePolicyVersion}:${JSON.stringify(input.patch)}:${input.reason}`)
       .digest("hex")
       .slice(0, 16);
 

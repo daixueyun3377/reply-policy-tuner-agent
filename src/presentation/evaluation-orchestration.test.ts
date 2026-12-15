@@ -143,7 +143,7 @@ describe("deriveEvaluationOrchestration", () => {
           totalCases: 3,
           primaryCases: 1,
           regressionCases: 2,
-          draftFailures: 2,
+          draftFailures: 0,
           regressionWarnings: 2,
           hardRecommendedForPublish: false,
           factRecommendedForPublish: false,
@@ -228,7 +228,7 @@ describe("deriveEvaluationOrchestration", () => {
           totalCases: 1,
           primaryCases: 1,
           regressionCases: 0,
-          draftFailures: 1,
+          draftFailures: 0,
           regressionWarnings: 0,
           hardRecommendedForPublish: false,
           factRecommendedForPublish: false,
@@ -277,7 +277,7 @@ describe("deriveEvaluationOrchestration", () => {
           totalCases: 2,
           primaryCases: 1,
           regressionCases: 1,
-          draftFailures: 1,
+          draftFailures: 0,
           regressionWarnings: 1,
           hardRecommendedForPublish: false,
           factRecommendedForPublish: false,
@@ -328,7 +328,7 @@ describe("deriveEvaluationOrchestration", () => {
         totalCases: 2,
         primaryCases: 1,
         regressionCases: 1,
-        draftFailures: 1,
+        draftFailures: 0,
         regressionWarnings: 1,
         hardRecommendedForPublish: true,
         factRecommendedForPublish: false,
@@ -382,7 +382,7 @@ describe("deriveEvaluationOrchestration", () => {
         totalCases: 2,
         primaryCases: 1,
         regressionCases: 1,
-        draftFailures: 1,
+        draftFailures: 0,
         regressionWarnings: 1,
         hardRecommendedForPublish: false,
         factRecommendedForPublish: true,
@@ -424,4 +424,56 @@ describe("deriveEvaluationOrchestration", () => {
     assert.equal(orch.publishBlocked, true);
     assert.equal(orch.action, "rollback_to_propose");
   });
+});
+
+describe("终稿交付门禁", () => {
+  const reply = { stage: "trust", suggestedReply: "你好" };
+  const history = { ...reply, gateViolations: ["audit_tone"] };
+
+  for (const [name, draft] of Object.entries({
+    "仅空白": { ...reply, suggestedReply: " \n" },
+    "返回错误": { ...reply, error: "generation_error" },
+    "不可交付": { ...reply, diagnostics: { deliverable: false } },
+    "终稿硬码": { ...reply, diagnostics: { finalBlockingGateCodes: ["blocked"] } },
+    "终稿与基线同码": { ...history, diagnostics: { deliverable: true } },
+  })) {
+    it(`通用回归${name}不能被历史问题抵消`, () => {
+      const data = baseEvaluate({ cases: [
+        { caseId: "main", role: "primary", base: history, draft: history },
+        { caseId: "general", role: "regression", base: history, draft,
+          comparison: { draftIntroducedGateViolations: false } },
+      ] });
+      const result = deriveEvaluationOrchestration(data, { generalRegressionCaseIds: new Set(["general"]) });
+      assert.equal(result.publishBlocked, true);
+      assert.equal(result.requiresExplicitPublishConfirmation, false);
+    });
+  }
+
+  it("服务端失败数独立阻断，即使旧版历史违规相同", () => {
+    const data = baseEvaluate({ summary: { draftFailures: 1 }, cases: [
+      { caseId: "main", role: "primary", base: history, draft: history },
+    ] });
+    assert.equal(deriveEvaluationOrchestration(data).publishBlocked, true);
+  });
+
+  it("基线失败仅供比较，两侧都失败则阻断", () => {
+    const empty = { ...reply, suggestedReply: "" };
+    for (const draft of [reply, empty]) {
+      const data = baseEvaluate({ cases: [{ caseId: "main", role: "primary", base: empty, draft }] });
+      assert.equal(deriveEvaluationOrchestration(data).publishBlocked, draft === empty);
+    }
+  });
+
+  for (const role of ["primary", "regression"] as const) {
+    it(`${role} 新增无据薪资和虚构门店仍阻断`, () => {
+      const data = baseEvaluate({ cases: [{
+        caseId: "case", role, base: reply, draft: reply,
+        factVerification: {
+          base: { blockingIssues: [], nonBlockingIssues: [] },
+          draft: { blockingIssues: [{ code: "unsupported_salary" }, { code: "contradicted_location" }], nonBlockingIssues: [] },
+        },
+      }] });
+      assert.equal(deriveEvaluationOrchestration(data).publishBlocked, true);
+    });
+  }
 });

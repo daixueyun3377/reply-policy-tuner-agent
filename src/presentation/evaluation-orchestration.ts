@@ -40,6 +40,7 @@ type EvaluateFactIssue = NonNullable<
 >["draft"]["blockingIssues"][number];
 
 export type EvaluationGateDecision = {
+  draftFailed: boolean;
   hardBlocked: boolean;
   factBlocked: boolean;
   historicalHardIssues: number;
@@ -50,6 +51,21 @@ export type EvaluationGateDecision = {
 export type EvaluationCaseScopeOptions = {
   readonly generalRegressionCaseIds?: ReadonlySet<string>;
 };
+
+type Reply = EvaluatePatchResponse["cases"][number]["draft"];
+
+export function replyUnavailable(reply: Reply): boolean {
+  return !reply.suggestedReply.trim() || reply.error != null ||
+    reply.diagnostics?.deliverable === false || reply.diagnostics?.failure != null;
+}
+
+// 旧服务没有逐侧诊断，仍按历史差异判断 gateViolations。
+export function finalBlockingCodes(reply: Reply): string[] {
+  const codes = reply.diagnostics?.finalBlockingGateCodes ?? [];
+  return reply.diagnostics && !replyUnavailable(reply)
+    ? [...new Set([...codes, ...(reply.gateViolations ?? [])])]
+    : codes;
+}
 
 function countNewByKey<T>(
   current: readonly T[],
@@ -90,7 +106,7 @@ const PUBLISH_BLOCKED_ORCHESTRATION_SUFFIX =
   "证据不符（如 contradicted_location）须改 Reply Authority 门店证据或修订 patch 后重新 Validate → Evaluate。";
 
 /**
- * 所有样本都比较 base/draft：
+ * 草稿失败和终稿硬码直接阻断。旧版违规与事实问题比较 base/draft：
  * - primary / related regression：阻断本次 patch 新增的 Hard/Fact 问题；
  * - general regression：新增 Hard 问题仍阻断，新增 Fact 问题只告警；
  * - 服务端 aggregate 为 false 但仅能定位到历史或通用回归事实问题时，不阻断。
@@ -99,7 +115,9 @@ export function deriveEvaluationGateDecision(
   data: EvaluatePatchResponse,
   options: EvaluationCaseScopeOptions = {},
 ): EvaluationGateDecision {
-  let explicitHardBlocked = false;
+  const draftFailed = data.summary.draftFailures > 0 ||
+    data.cases.some(({ draft }) => replyUnavailable(draft));
+  let explicitHardBlocked = draftFailed;
   let explicitFactBlocked = false;
   let historicalHardIssues = 0;
   let historicalFactIssues = 0;
@@ -126,7 +144,7 @@ export function deriveEvaluationGateDecision(
       options.generalRegressionCaseIds?.has(item.caseId) === true;
     const newFactIssueCount = isGeneralRegression ? 0 : rawNewFactIssueCount;
 
-    if (newGateViolationCount > 0) {
+    if (finalBlockingCodes(item.draft).length > 0 || newGateViolationCount > 0) {
       explicitHardBlocked = true;
     }
     if (newFactIssueCount > 0) {
@@ -154,6 +172,7 @@ export function deriveEvaluationGateDecision(
     !explicitFactBlocked;
 
   return {
+    draftFailed,
     hardBlocked: explicitHardBlocked || unexplainedHardFailure,
     factBlocked: explicitFactBlocked || unexplainedFactFailure,
     historicalHardIssues,
@@ -177,10 +196,10 @@ export function deriveEvaluationOrchestration(
   const mandatoryPublishReady = !gateDecision.hardBlocked && !gateDecision.factBlocked;
   const publishBlocked = !mandatoryPublishReady;
 
-  const judgeAdvisoryOnly =
-    mandatoryPublishReady &&
-    !publishBlocked &&
-    !summary.judgeRecommendedForPublish;
+  const judgeSkipped = data.cases.length > 0 &&
+    data.cases.every((item) => item.judge?.source === "upstream_blocker");
+  const judgeAdvisoryOnly = mandatoryPublishReady &&
+    !judgeSkipped && !summary.judgeRecommendedForPublish;
 
   let action: EvaluationOrchestrationAction;
   let guidance: string;
@@ -188,13 +207,15 @@ export function deriveEvaluationOrchestration(
   if (publishBlocked) {
     action = "rollback_to_propose";
     const reasons: string[] = [];
-    if (gateDecision.hardBlocked) {
+    if (gateDecision.draftFailed) {
+      reasons.push("草稿未能交付");
+    } else if (gateDecision.hardBlocked) {
       reasons.push("Hard Gate 未通过");
     }
     if (gateDecision.factBlocked) {
       reasons.push("Fact Verification 存在阻塞项");
     }
-    guidance = `硬性安全校验未通过（${reasons.join("、")}），须回到 Propose 修订最小 patch 后重新 Validate → Evaluate。${PUBLISH_BLOCKED_ORCHESTRATION_SUFFIX}`;
+    guidance = `硬性安全校验未通过（${reasons.join("、")}），请按失败原因排查，必要时修订策略后重新评估。${PUBLISH_BLOCKED_ORCHESTRATION_SUFFIX}`;
   } else if (judgeAdvisoryOnly) {
     action = "decide_with_warnings";
     const generalFactWarning =
@@ -203,7 +224,10 @@ export function deriveEvaluationOrchestration(
         : "";
     guidance =
       `本次修改未新增 Hard Gate 或相关 Fact Verification 阻塞；L4 Judge 给出质量告警。${generalFactWarning}展示 warning 与话术对比后，调用 update_policy 获取唯一一次保存确认，并提示用户回复「确认保存」或「取消」。`;
-  } else if (summary.judgeRecommendedForPublish) {
+  } else if (judgeSkipped) {
+    action = "ready_to_publish";
+    guidance = "上游拦截，未调用评审模型。工具未发现保存阻断，请展示原因和对比后请求文字保存确认。";
+  } else {
     action = "ready_to_publish";
     const historicalWarningCount =
       gateDecision.historicalHardIssues + gateDecision.historicalFactIssues;
@@ -212,11 +236,6 @@ export function deriveEvaluationOrchestration(
       historicalWarningCount + advisoryWarningCount > 0
         ? `本次修改未新增阻塞问题；检测到 ${String(historicalWarningCount)} 个历史已有问题、${String(advisoryWarningCount)} 个通用回归事实告警，均不阻断本次保存。展示评估结论与对比后，调用 update_policy 获取文字保存确认。`
         : "Hard Gate、Fact Verification 与 Judge（若启用）均已通过。展示评估结论与对比后，调用 update_policy 获取文字保存确认，并提示用户回复「确认保存」或「取消」；写入成功前不得宣称已更新。";
-  } else {
-    // Judge 未启用但 RAS 仍返回 false 的兜底：按硬阻断处理
-    action = "rollback_to_propose";
-    guidance =
-      `评估未达发布建议且存在非 Judge 类问题，须回到 Propose 修订 patch 后重新 Validate → Evaluate。${PUBLISH_BLOCKED_ORCHESTRATION_SUFFIX}`;
   }
 
   const requiresExplicitPublishConfirmation = mandatoryPublishReady && !publishBlocked;

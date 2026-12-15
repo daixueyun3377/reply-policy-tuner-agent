@@ -44,7 +44,8 @@ function resolveEvaluateGateStoreDir(): string {
 
 function gateFilePath(recordKey: string): string {
   const safeKey = recordKey.replace(/[^a-zA-Z0-9._-]+/g, "_");
-  return join(resolveEvaluateGateStoreDir(), `${safeKey}.json`);
+  // 终稿门禁与旧版评估资格隔离，防止升级后沿用旧结论。
+  return join(resolveEvaluateGateStoreDir(), `final-v1-${safeKey}.json`);
 }
 
 export function hashPolicyPatch(patch: Record<string, unknown>): string {
@@ -116,7 +117,7 @@ export async function assertEvaluatePublishGateAllowsUpdate(input: {
   tenantId: string;
   basePolicyVersion: string;
   patch: Record<string, unknown>;
-}): Promise<void> {
+}): Promise<number> {
   const patchDigest = hashPolicyPatch(input.patch);
   const key = `${input.tenantId}:${input.basePolicyVersion}:${patchDigest}`;
   const path = gateFilePath(key);
@@ -182,6 +183,7 @@ export async function assertEvaluatePublishGateAllowsUpdate(input: {
         `orchestration.action=${record.orchestrationAction}.`,
     });
   }
+  return record.evaluatedAtMs;
 }
 
 export function setEvaluateGateStoreDirForTests(dir: string | undefined): void {

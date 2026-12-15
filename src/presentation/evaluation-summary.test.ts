@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { formatEvaluationSummaryMarkdown } from "./evaluation-summary.ts";
-import type { EvaluatePatchResponse } from "../types/reply-policy.ts";
+import { EvaluatePatchResponseSchema, type EvaluatePatchResponse } from "../types/reply-policy.ts";
 
 describe("formatEvaluationSummaryMarkdown", () => {
   it("formats publish recommendation and case details", () => {
@@ -52,7 +52,7 @@ describe("formatEvaluationSummaryMarkdown", () => {
         totalCases: 1,
         primaryCases: 1,
         regressionCases: 0,
-        draftFailures: 1,
+        draftFailures: 0,
         regressionWarnings: 1,
         hardRecommendedForPublish: false,
         factRecommendedForPublish: false,
@@ -103,7 +103,7 @@ describe("formatEvaluationSummaryMarkdown", () => {
         totalCases: 2,
         primaryCases: 1,
         regressionCases: 1,
-        draftFailures: 1,
+        draftFailures: 0,
         regressionWarnings: 1,
         hardRecommendedForPublish: true,
         factRecommendedForPublish: false,
@@ -147,4 +147,48 @@ describe("formatEvaluationSummaryMarkdown", () => {
     assert.match(markdown, /通用回归样本（事实仅告警）/);
     assert.match(markdown, /通用回归新增事实告警（不阻塞）：unsupported_location/);
   });
+});
+
+it("新协议区分初稿、改写、终稿建议、检索原因和上游拦截", () => {
+  const data = EvaluatePatchResponseSchema.parse({
+    tenantId: "tenant", basePolicyVersion: "v1", draftPolicyVersion: "v2",
+    summary: {
+      totalCases: 1, primaryCases: 1, regressionCases: 0, draftFailures: 0, regressionWarnings: 1,
+      hardRecommendedForPublish: true, factRecommendedForPublish: true,
+      judgeRecommendedForPublish: true, recommendedForPublish: true,
+    },
+    warnings: ["表达指导已筛除"],
+    cases: [{
+      caseId: "main", role: "primary",
+      base: { stage: "trust", suggestedReply: "", error: "generation_error" },
+      draft: {
+        stage: "trust", suggestedReply: "有证据的薪资", gateViolations: [],
+        diagnostics: {
+          deliverable: true, initialGateViolations: ["too_many_questions"],
+          initialBlockingCodes: ["missing_salary"], finalBlockingGateCodes: [],
+          finalAdvisoryCodes: ["audit_tone"], rewrites: { salary: true },
+        },
+      },
+      baseEvidenceSummary: { jobSearchReason: "insufficient_search_clues" },
+      evidenceSummary: { jobSearchReason: "injected", jobs: ["不应保留"] },
+      comparison: { draftIntroducedInitialGateViolations: true, draftIntroducedAdvisoryViolations: true },
+    }],
+  });
+  const markdown = formatEvaluationSummaryMarkdown(data);
+  for (const text of ["可进入保存确认", "too_many_questions", "missing_salary", "audit_tone",
+    "新增初稿标签", "新增建议", "改写记录", "generation_error", "缺少检索线索", "已注入岗位证据", "表达指导已筛除"]) {
+    assert.ok(markdown.includes(text), text);
+  }
+  assert.ok(!JSON.stringify(data).includes("不应保留"));
+  const item = data.cases[0]!;
+  item.draft.diagnostics = {
+    deliverable: false,
+    failure: { stage: "rewrite", reason: "rejected_after_regeneration", blockingCodes: ["blocked"] },
+  };
+  item.judge = { source: "upstream_blocker", winner: "base" };
+  const blocked = formatEvaluationSummaryMarkdown(data);
+  assert.match(blocked, /暂不可保存/);
+  assert.match(blocked, /rewrite .*rejected_after_regeneration .*blocked/);
+  assert.match(blocked, /上游拦截，未调用评审模型/);
+  assert.doesNotMatch(blocked, /Judge Winner/);
 });

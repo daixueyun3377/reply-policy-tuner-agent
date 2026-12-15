@@ -16,7 +16,7 @@ import { evaluatePolicyPatch, isReplyAuthorityTimeout } from "../services/reply-
 import { hashPolicyPatch, recordEvaluatePublishGate } from "../evaluate-publish-gate.ts";
 import { translateRasHttpError } from "../ras-errors.ts";
 import { EvaluationOrchestrationSchema } from "../presentation/evaluation-orchestration.ts";
-import { BuiltCaseSchema, EvaluateSummarySchema } from "../types/reply-policy.ts";
+import { BuiltCaseSchema, EvaluateSummarySchema, EvaluateCaseResultSchema, EvaluateReplyResultSchema } from "../types/reply-policy.ts";
 
 export const SubmitEvaluatePolicyPatchInputSchema = z.object({
   tenantId: z.string().min(1).describe("目标运营人员 ID（tenantId）"),
@@ -66,6 +66,14 @@ export const SubmitEvaluatePolicyPatchInputSchema = z.object({
     ),
 });
 
+const DiagnosticSideSchema = EvaluateReplyResultSchema.omit({ suggestedReply: true })
+  .extend({ replyEmpty: z.boolean() });
+const CaseDiagnosticSchema = EvaluateCaseResultSchema.omit({ factVerification: true }).extend({
+  base: DiagnosticSideSchema,
+  draft: DiagnosticSideSchema,
+  judge: z.object({ source: z.string().optional() }).optional(),
+});
+
 const SubmitEvaluatePolicyPatchOutputSchema = z.object({
   tenantId: z.string(),
   basePolicyVersion: z.string(),
@@ -75,6 +83,7 @@ const SubmitEvaluatePolicyPatchOutputSchema = z.object({
   recommendedForPublish: z.boolean(),
   /** RSI 编排动作：上层 Agent 据此决定回 Propose / Decide+warning / 可发布 */
   orchestration: EvaluationOrchestrationSchema,
+  caseDiagnostics: z.array(CaseDiagnosticSchema),
   evaluationSummaryMarkdown: z.string(),
   warnings: z.array(z.string()),
 });
@@ -90,7 +99,7 @@ function evaluateTimerLabel(attempt: EvaluateAttemptLabel): string {
 export const submitEvaluatePolicyPatchTool = defineTool({
   name: "submit_evaluate_policy_patch",
   description:
-    "提交聚焦安全评估。首次评估必须包含 1 条本次目标 primary 和 1～2 条 regression，至少 1 条 related；默认 1 条 related + 1 条 general。primary/related 中 patch 新增的 Hard/Fact 问题可阻塞；general 中新增 Hard 问题阻塞，新增 Fact 问题只告警。修改前已存在的问题只告警。超时时优先保留 related 回归重试一次。发布以 orchestration.publishBlocked=false 为准",
+    "提交聚焦安全评估。首次评估必须包含 1 条本次目标 primary 和 1～2 条 regression，至少 1 条 related；默认 1 条 related + 1 条 general。任一草稿不可交付或终稿有硬违规均阻断。初稿问题与建议单独展示。新增事实问题在目标与关联样本阻断，在通用回归只告警。超时时优先保留 related 回归重试一次。发布以 orchestration.publishBlocked=false 为准",
   input: SubmitEvaluatePolicyPatchInputSchema,
   output: SubmitEvaluatePolicyPatchOutputSchema,
   execute: async (input, ctx) => {
@@ -216,6 +225,11 @@ export const submitEvaluatePolicyPatchTool = defineTool({
       summary: data.summary,
       recommendedForPublish: data.summary.recommendedForPublish,
       orchestration,
+      caseDiagnostics: data.cases.map((item) => CaseDiagnosticSchema.parse({
+        ...item,
+        base: { ...item.base, replyEmpty: !item.base.suggestedReply.trim() },
+        draft: { ...item.draft, replyEmpty: !item.draft.suggestedReply.trim() },
+      })),
       evaluationSummaryMarkdown: formatEvaluationSummaryMarkdown(data, {
         ...scopeOptions,
         judgeEnabled,
