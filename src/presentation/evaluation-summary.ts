@@ -1,6 +1,8 @@
 import type { EvaluatePatchResponse } from "../types/reply-policy.ts";
 import {
   deriveEvaluationGateDecision,
+  finalBlockingCodes,
+  replyUnavailable,
   deriveEvaluationOrchestration,
   type EvaluationCaseScopeOptions,
   type EvaluationOrchestration,
@@ -27,6 +29,49 @@ function formatFactIssues(
     .join("；");
 }
 
+const searchReasons: Record<string, string> = {
+  insufficient_search_clues: "缺少检索线索，先澄清需求，不可断言无岗位",
+  not_needed: "无需检索",
+  searched_empty: "已检索，未命中",
+  tenant_brand_unavailable: "租户品牌不可用",
+  anchor_ambiguous: "定位信息有歧义",
+  anchor_not_found: "未找到定位信息",
+  injected: "已注入岗位证据",
+};
+
+function describeSide(
+  label: string,
+  reply: EvaluatePatchResponse["cases"][number]["draft"],
+  evidence: EvaluatePatchResponse["cases"][number]["evidenceSummary"],
+): string[] {
+  const d = reply.diagnostics;
+  const lines: string[] = [];
+  const add = (name: string, value: unknown) => {
+    if (value != null && value !== "" && !(Array.isArray(value) && !value.length)) {
+      lines.push(`- ${label} · ${name}：${typeof value === "string" ? value : JSON.stringify(value)}`);
+    }
+  };
+  if (replyUnavailable(reply)) {
+    const failure = d?.failure;
+    add("不可交付", [failure?.stage, failure?.reason, ...(failure?.blockingCodes ?? [])]
+      .filter(Boolean).join(" / ") || (reply.suggestedReply.trim() ? "服务端判定失败" : "回复为空"));
+    add("错误", reply.error);
+  }
+  add("初稿标签", d?.initialGateViolations);
+  add("初稿阻断码", d?.initialBlockingCodes);
+  add("改写记录", d?.rewrites);
+  add("终稿硬阻断", finalBlockingCodes(reply));
+  add("终稿建议（不阻断）", d?.finalAdvisoryCodes);
+  const reason = d?.jobSearchReason || evidence?.jobEvidence?.searchReason || evidence?.jobSearchReason;
+  const count = evidence?.jobEvidence?.candidateCount;
+  const search = [
+    reason ? searchReasons[reason] ?? reason : "",
+    count == null ? "" : `候选岗位 ${count} 个`,
+  ].filter(Boolean);
+  add("岗位检索", search.join("，"));
+  return lines;
+}
+
 function roleLabel(
   role: "primary" | "regression",
   isGeneralRegression: boolean,
@@ -41,7 +86,7 @@ function roleLabel(
 
 function orchestrationActionLabel(action: EvaluationOrchestration["action"]): string {
   const labels: Record<EvaluationOrchestration["action"], string> = {
-    rollback_to_propose: "回 Propose 重修 patch（硬阻断）",
+    rollback_to_propose: "排查阻断原因并重新评估",
     decide_with_warnings: "进入 Decide，Judge 告警由用户决策",
     ready_to_publish: "可进入 Decide → Publish",
   };
@@ -105,10 +150,12 @@ export function formatEvaluationSummaryMarkdown(
     ? "服务端原始综合 recommendedForPublish = true"
     : "服务端原始综合 recommendedForPublish = false";
   const effectiveResult = orchestration.publishBlocked
-    ? "❌ 本次修改存在新增阻塞问题，暂不可保存"
+    ? "❌ 评估未通过，暂不可保存"
     : "✅ 本次修改未新增阻塞问题，可进入保存确认";
   const judgeRow = options.judgeEnabled === false
     ? "| L4 Frozen Rubric Judge | 未执行 | 配置已关闭模型裁判 |"
+    : data.cases.length > 0 && data.cases.every((item) => item.judge?.source === "upstream_blocker")
+    ? "| L4 Frozen Rubric Judge | 未执行 | 上游拦截，未调用评审模型 |"
     : `| L4 Frozen Rubric Judge | ${gateResultLabel(summary.judgeRecommendedForPublish, false)} | 未通过时展示 warning，由用户决定是否仍发布 |`;
 
   const lines = [
@@ -118,19 +165,24 @@ export function formatEvaluationSummaryMarkdown(
     "",
     `**最终结论**：${effectiveResult}`,
     "",
+    `工具禁止保存 orchestration.publishBlocked = ${orchestration.publishBlocked}`,
     orchestration.guidance,
+    ...(data.warnings.length ? ["", "**服务端提醒（请核对被筛除的表达指导）**",
+      ...data.warnings.map((warning) => `- ${warning}`)] : []),
     "",
     `**${rasAggregate}**（Hard ∧ Fact ∧ Judge；Judge 未启用时 Judge 视为通过）`,
     "",
     "| 检查层 | 结果 | 编排含义 |",
     "| --- | --- | --- |",
-    `| L1 Hard Gate | ${gateResultLabel(!gateDecision.hardBlocked, gateDecision.hardBlocked)} | 只有本次 patch 新增问题才阻断 |`,
+    `| L1 Hard Gate | ${gateResultLabel(!gateDecision.hardBlocked, gateDecision.hardBlocked)} | 草稿不可交付或终稿硬违规均阻断 |`,
     `| L3 Fact Verification | ${gateResultLabel(!gateDecision.factBlocked, gateDecision.factBlocked)} | primary/related 新增问题阻断；general 新增问题只告警 |`,
     judgeRow,
     `| 硬性可发布（Hard+Fact） | ${orchestration.mandatoryPublishReady ? "✅ 是" : "❌ 否"} | 与 Judge 无关的发布前置条件 |`,
     `| 本次目标样本数 | ${String(summary.primaryCases)} | |`,
     `| 关联回归样本数 | ${String(relatedRegressionCases)} | |`,
     `| 通用回归样本数 | ${String(generalRegressionCases)} | 事实问题只告警 |`,
+    "",
+    `草稿失败数（服务端）${summary.draftFailures}，回归提醒 ${summary.regressionWarnings} 条（提醒本身不阻断）`,
     "",
     "### 各样本详情",
     "",
@@ -150,8 +202,14 @@ export function formatEvaluationSummaryMarkdown(
     lines.push("");
     lines.push("| | 修改前 | 修改后 |");
     lines.push("| --- | --- | --- |");
-    lines.push(`| 回复 | ${escapeCell(item.base.suggestedReply)} | ${escapeCell(item.draft.suggestedReply)} |`);
+    lines.push(`| 回复 | ${escapeCell(item.base.suggestedReply) || "（空）"} | ${escapeCell(item.draft.suggestedReply) || "（空）"} |`);
     lines.push("");
+    lines.push(
+      ...describeSide("基线", item.base, item.baseEvidenceSummary),
+      ...describeSide("草稿", item.draft, item.evidenceSummary),
+    );
+    if (item.comparison?.draftIntroducedInitialGateViolations) lines.push("- 新增初稿标签（仅诊断）");
+    if (item.comparison?.draftIntroducedAdvisoryViolations) lines.push("- 新增建议（不阻断）");
     const gateDelta = partitionByBaseline(
       gateViolations,
       baseGateViolations,
@@ -191,6 +249,10 @@ export function formatEvaluationSummaryMarkdown(
     lines.push(`- 历史已有事实阻塞：${formatFactIssues(factDelta.historical)}`);
     lines.push(`- 事实警告（nonBlocking）：${formatFactIssues(draftNonBlocking)}`);
 
+    if (item.judge?.source === "upstream_blocker") {
+      lines.push("- 上游拦截，未调用评审模型", "");
+      continue;
+    }
     if (item.judge?.rationale !== undefined && item.judge.rationale.length > 0) {
       lines.push(`- L4 Judge：${item.judge.rationale}`);
     }
@@ -201,18 +263,9 @@ export function formatEvaluationSummaryMarkdown(
     lines.push("");
   }
 
-  if (data.warnings.length > 0) {
-    lines.push("### 服务端 warnings");
-    lines.push("");
-    for (const warning of data.warnings) {
-      lines.push(`- ${warning}`);
-    }
-    lines.push("");
-  }
-
   return lines.join("\n");
 }
 
 function escapeCell(value: string): string {
-  return value.replace(/\|/g, "\\|").replace(/\n/g, " ");
+  return value.trim().replace(/\|/g, "\\|").replace(/\n/g, " ");
 }

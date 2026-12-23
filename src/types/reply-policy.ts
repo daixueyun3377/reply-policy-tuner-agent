@@ -239,7 +239,33 @@ export const EvaluateFactIssueSchema = z.object({
   expected: z.string().optional(),
 });
 
+const EvaluationDiagnosticsSchema = z.object({
+  jobSearchReason: z.string().nullish(),
+  deliverable: z.boolean().optional(),
+  initialGateViolations: z.array(z.string()).optional(),
+  initialBlockingCodes: z.array(z.string()).optional(),
+  finalBlockingGateCodes: z.array(z.string()).optional(),
+  finalAdvisoryCodes: z.array(z.string()).optional(),
+  rewrites: z.unknown().optional(),
+  failure: z.object({
+    stage: z.string().optional(),
+    reason: z.string().optional(),
+    blockingCodes: z.array(z.string()).optional(),
+  }).nullish(),
+});
+
+// 只保留检索状态和数量，避免将完整岗位和候选人证据带入工具输出。
+const SearchSummarySchema = z.object({
+  jobSearchReason: z.string().nullish(),
+  jobEvidence: z.object({
+    searchReason: z.string().nullish(),
+    candidateCount: z.number().int().nonnegative().nullish(),
+  }).nullish(),
+}).nullish();
+
 export const EvaluateReplyResultSchema = z.object({
+  error: z.unknown().optional(),
+  diagnostics: EvaluationDiagnosticsSchema.optional(),
   suggestedReply: z.string(),
   stage: z.string(),
   confidence: z.number().optional(),
@@ -257,12 +283,16 @@ export const EvaluateFactVerificationSideSchema = z.object({
 export const EvaluateCaseResultSchema = z.object({
   caseId: z.string(),
   role: z.enum(["primary", "regression"]),
+  baseEvidenceSummary: SearchSummarySchema,
+  evidenceSummary: SearchSummarySchema,
   base: EvaluateReplyResultSchema,
   draft: EvaluateReplyResultSchema,
   comparison: z
     .object({
       stageChanged: z.boolean().optional(),
       confidenceDelta: z.number().optional(),
+      draftIntroducedAdvisoryViolations: z.boolean().optional(),
+      draftIntroducedInitialGateViolations: z.boolean().optional(),
       draftIntroducedGateViolations: z.boolean().optional(),
       draftIntroducedFactRewrite: z.boolean().optional(),
       draftIntroducedReplyRewrite: z.boolean().optional(),
@@ -276,6 +306,7 @@ export const EvaluateCaseResultSchema = z.object({
     .optional(),
   judge: z
     .object({
+      source: z.string().optional(),
       rubricVersion: z.string().optional(),
       winner: z.string().optional(),
       recommendedForPublish: z.boolean().optional(),

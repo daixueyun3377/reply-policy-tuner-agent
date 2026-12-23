@@ -120,9 +120,11 @@ npm 包名：`@roll-agent/reply-policy-tuner-agent`
 
 ### 增量判定规则（必读）
 
-- primary 与 regression 都比较 base/draft；本次新增 Hard 问题始终阻断
+- 先看草稿交付。任何样本草稿失败、空白、不可交付或终稿仍有硬违规，均禁止保存。仅基线失败不独立阻断。先定位失败阶段，不能把空回复推断成口吻违规。
+- 按 `caseDiagnostics`（逐条诊断）区分初稿、改写和终稿。初稿标签、终稿建议及回归提醒不单独阻断。上游拦截时说明未调用评审模型。缺少检索线索时先澄清，不得断言没有岗位。
+- 校验与评估时优先展示 `warnings`（警告）中被筛除的表达指导。人设和可识别的风格指导可影响表达，薪资、排班、福利仍须有岗位证据。预览保留初稿诊断，不能替代评估。
 - primary / related regression 中本次新增 Fact 问题阻断；general regression 中本次新增 Fact 问题只告警
-- base 与 draft 都存在的问题属于历史问题，只展示 warning，不得据此拒绝保存
+- 历史事实问题和旧版响应的历史标签只提醒，不能抵消草稿失败或终稿硬违规。
 - 修改语气时，地点、薪资等 general 回归的事实问题不得覆盖本次语气目标的评估结论
 - 分支仍只读 `orchestration.publishBlocked`；不要用服务端原始 aggregate 覆盖本地增量结论
 
@@ -164,7 +166,7 @@ update_policy 允许 ⟺ orchestration.publishBlocked === false
 **Tool 层门禁（`update_policy` 内置，不可绕过）：**
 
 1. 必须先对**同一** `tenantId` + `basePolicyVersion` + `patch` 成功调用 `submit_evaluate_policy_patch`
-2. 最近一次 evaluate 须满足 `publishBlocked === false`；所有样本均无本次新增 Hard 问题，且 primary/related 样本无本次新增 Fact 问题
+2. 最近一次 evaluate 须满足 `publishBlocked === false`；所有草稿可交付且无终稿硬违规，且 primary/related 样本无本次新增 Fact 问题
 3. evaluate 记录在 `REPLY_POLICY_TUNER_POLICY_JSON.evaluateGateTtlMs` 内有效（默认 15 分钟）
 4. 不满足时 tool 返回 `code: publish_not_allowed`，**不会写入**
 5. `update_policy` 强制至少为 **confirm**：首次调用只返回 `needs_confirmation`；用户明确回复「确认保存」后，上层带内部 `toolActionApproval` 重试才落库；配置 `deny` 仍优先
@@ -290,7 +292,7 @@ roll ask "评估并修改回复策略，先查账号再 evaluate" --json
 | `validate_patch` | 校验 patch，diff + warnings |
 | `resolve_recruiter_binding` | 解析 BOSS 招聘账号绑定。传 recruiterUsername（不传 tenantId）→ 接口返回该账号对应的 tenantId；也可传 tenantId 做绑定校验。**内置权限校验**：自动检查当前 token 是否有返回的 tenantId 的管理权限，无权限时抛出口语化错误 |
 | `build_evaluate_cases` | 锁定唯一目标 primary，再拼装 1～2 条 regression；默认 1 条 related + 1 条 general |
-| `submit_evaluate_policy_patch` | primary/related 新增 Hard/Fact 可阻塞；general 新增 Hard 阻塞、Fact 只告警；超时优先保留 related 重试 |
+| `submit_evaluate_policy_patch` | 草稿失败和终稿硬违规阻断，新增事实问题仅通用回归只告警；超时优先保留 related 重试 |
 | `preview_policy_effect` | 单次话术预览 |
 | `format_policy_preview` | 汇总 Markdown（展示用，非分支依据） |
 | `update_policy` | 局部写入；**须过 evaluate 门禁并强制文字保存确认**；显式 `deny` 仍优先；evaluate 超时/失败时禁止调用 |
@@ -402,7 +404,7 @@ Schema：`roll agent tools reply-policy-tuner-agent --json`
 
 - **查看当前策略**（`get_policy`）：向运营展示 `operatorSummary`（人设、提问方式、阶段策略、保护规则等）；编排层在内部记下 `policyVersion`，**不得**向运营展示版本号
 - 策略/话术分表对比，标明示例候选人消息
-- Hard/Fact 失败：「这类问题必须先改策略，重新评估通过后才能保存」
+- Hard/Fact 失败：「请先排查失败原因，重新评估通过后才能保存」
 - Judge 失败：「有质量提醒，建议先调整；全部评估通过后再保存」
 - 高危 reset / 开放 factGate：影响 + 风险
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { updatePolicyTool } from "./update-policy.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,6 +120,7 @@ describe("submit_evaluate_policy_patch Judge configuration", () => {
         ],
       };
 
+      let failGeneral = false;
       const requests: Array<{ enabled: boolean; caseCount: number }> = [];
       t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
         assert.equal(typeof init.body, "string");
@@ -147,24 +149,57 @@ describe("submit_evaluate_policy_patch Judge configuration", () => {
             judgeRecommendedForPublish: true,
             recommendedForPublish: true,
           },
-          cases: body.cases.map(({ caseId, role }) => ({ caseId, role, base: reply, draft: reply })),
+          cases: body.cases.map(({ caseId, role }) => ({
+            caseId, role, base: reply,
+            ...(judgeEnabled ? {
+              baseEvidenceSummary: { jobEvidence: { searchReason: "injected", candidateCount: 7,
+                candidates: [{ storeName: "不应返回" }] } },
+              evidenceSummary: { jobEvidence: { candidateCount: 0 }, candidateEvidence: "不应返回" },
+            } : {}),
+            draft: failGeneral && caseId === "general-001"
+              ? { ...reply, suggestedReply: " ", diagnostics: {
+                deliverable: false, failure: { stage: "generation", reason: "empty_generation" },
+              } }
+              : judgeEnabled ? { ...reply, diagnostics: { jobSearchReason: "searched_empty" } } : reply,
+          })),
           warnings: [],
         });
       });
 
-      const output = await submitEvaluatePolicyPatchTool.execute(input, {
+      const ctx = {
         llm: { generateText: async () => "" },
         logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
-      });
+      };
+      const output = await submitEvaluatePolicyPatchTool.execute(input, ctx);
 
       assert.deepEqual(requests, judgeEnabled
         ? [{ enabled: true, caseCount: 3 }]
         : [{ enabled: false, caseCount: 3 }, { enabled: false, caseCount: 2 }]);
       if (!judgeEnabled) {
         assert.match(output.evaluationSummaryMarkdown, /Judge \| 未执行/);
+        assert.doesNotMatch(output.evaluationSummaryMarkdown, /候选岗位/);
+      } else {
+        const first = output.caseDiagnostics[0]!;
+        assert.equal(first.draft.diagnostics?.jobSearchReason, "searched_empty");
+        assert.equal(first.baseEvidenceSummary?.jobEvidence?.candidateCount, 7);
+        assert.equal(first.evidenceSummary?.jobEvidence?.candidateCount, 0);
+        assert.doesNotMatch(JSON.stringify(output), /不应返回/);
+        assert.match(output.evaluationSummaryMarkdown, /基线 · 岗位检索：已注入岗位证据，候选岗位 7 个/);
+        assert.match(output.evaluationSummaryMarkdown, /草稿 · 岗位检索：已检索，未命中，候选岗位 0 个/);
       }
       assert.equal(output.orchestration.publishBlocked, false);
       await assertEvaluatePublishGateAllowsUpdate(input);
+      if (judgeEnabled) {
+        failGeneral = true;
+        const failed = await submitEvaluatePolicyPatchTool.execute(input, ctx);
+        assert.equal(failed.orchestration.publishBlocked, true);
+        assert.equal(failed.caseDiagnostics[2]?.draft.replyEmpty, true);
+        assert.equal(failed.caseDiagnostics[2]?.draft.diagnostics?.failure?.reason, "empty_generation");
+        assert.match(failed.evaluationSummaryMarkdown, /草稿未能交付/);
+        await assert.rejects(assertEvaluatePublishGateAllowsUpdate(input), /暂时不能写入/);
+        await assert.rejects(updatePolicyTool.execute({ ...input, reason: "测试" }, ctx), /暂时不能写入/);
+        assert.equal(requests.length, 2);
+      }
     });
   }
 });
