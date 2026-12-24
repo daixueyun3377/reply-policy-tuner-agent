@@ -1,6 +1,7 @@
+import { actionPatch } from "./policy-actions.ts";
 import { StructuredToolError } from "@roll-agent/sdk";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -43,9 +44,9 @@ function resolveEvaluateGateStoreDir(): string {
 }
 
 function gateFilePath(recordKey: string): string {
-  const safeKey = recordKey.replace(/[^a-zA-Z0-9._-]+/g, "_");
+  const safeKey = hashPolicyPatch({ url: process.env["REPLY_AUTHORITY_URL"], recordKey });
   // 终稿门禁与旧版评估资格隔离，防止升级后沿用旧结论。
-  return join(resolveEvaluateGateStoreDir(), `final-v1-${safeKey}.json`);
+  return join(resolveEvaluateGateStoreDir(), `final-v3-${safeKey}.json`);
 }
 
 export function hashPolicyPatch(patch: Record<string, unknown>): string {
@@ -188,4 +189,49 @@ export async function assertEvaluatePublishGateAllowsUpdate(input: {
 
 export function setEvaluateGateStoreDirForTests(dir: string | undefined): void {
   gateStoreDirOverride = dir;
+}
+
+// 按需启动的工具跨进程共享校验和预览结果，不保存话术、主题或账号原文。
+type Proposal = { tenantId: string; basePolicyVersion: string; patch: Record<string, unknown> };
+export type ActionCheck = {
+  draftPolicyVersion: string;
+  actionDigest: string;
+  types: Record<string, string[]>;
+  previewDigest?: string;
+};
+
+function checkPath(input: Proposal) {
+  return gateFilePath("actions-" + buildEvaluatePublishGateKey(input));
+}
+
+export async function saveActionCheck(input: Proposal, check: ActionCheck) {
+  await mkdir(resolveEvaluateGateStoreDir(), { recursive: true });
+  await writeFile(checkPath(input), JSON.stringify({ ...check, evaluatedAtMs: Date.now() }));
+}
+
+export async function readActionCheck(input: Proposal): Promise<ActionCheck | undefined> {
+  try {
+    const check = JSON.parse(await readFile(checkPath(input), "utf8"));
+    if (Date.now() - check.evaluatedAtMs <= getTunerPolicy().evaluateGateTtlMs) return check;
+  } catch {
+    // 旧策略无需动作记录。
+  }
+  if (Object.values(actionPatch(input.patch)).some(stage => stage.actions)) {
+    throw new Error("缺少有效的动作校验记录，请使用同一版本和补丁重新校验、预览。");
+  }
+  return undefined;
+}
+
+export async function invalidateProposal(input: Proposal, step: "validate" | "preview" | "evaluate") {
+  await rm(gateFilePath(buildEvaluatePublishGateKey(input)), { force: true });
+  if (step === "validate") await rm(checkPath(input), { force: true });
+  if (step === "preview") {
+    const check = await readActionCheck(input);
+    if (check?.previewDigest) {
+      delete check.previewDigest;
+      await saveActionCheck(input, check);
+    }
+    return check;
+  }
+  return undefined;
 }

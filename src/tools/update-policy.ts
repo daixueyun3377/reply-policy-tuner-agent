@@ -1,8 +1,10 @@
+import { scopeNotice } from "../presentation/operator-review.ts";
 import { createHash } from "node:crypto";
 import { defineTool } from "@roll-agent/sdk";
 import { z } from "zod";
 import { describeDangerousPatchReason, isDangerousPolicyPatch } from "../dangerous-patch.ts";
-import { assertEvaluatePublishGateAllowsUpdate } from "../evaluate-publish-gate.ts";
+import { actionDigest, currentPolicy } from "../services/action-check.ts";
+import { assertEvaluatePublishGateAllowsUpdate, readActionCheck } from "../evaluate-publish-gate.ts";
 import { updatePolicy } from "../services/reply-authority-client.ts";
 import {
   assertTunerToolAllowed,
@@ -37,12 +39,12 @@ export function resolveUpdatePolicyApprovalPolicy(): TunerToolPolicy {
 }
 
 export const UPDATE_POLICY_CONFIRMATION_MESSAGE =
-  "这次策略修改已通过安全检查。请回复「确认保存」完成修改，或回复「取消」。";
+  scopeNotice + "请回复「确认保存」完成修改，或回复「取消」。";
 
 export const updatePolicyTool = defineTool({
   name: "update_policy",
   description:
-    "对当前策略做局部更新（deep merge），写入前自动验证。须先 evaluate 且 orchestration.publishBlocked=false。评估结果展示后调用本 tool 获取唯一一次文字保存确认；无 toolActionApproval 时返回 needs_confirmation 并提示用户回复「确认保存」或「取消」，绝不会写入。用户文字明确确认后，上层原样合并 approvalRequest.retryInput 重试；不得要求点击按钮",
+    "对当前策略做局部更新（deep merge），写入前自动验证。须先 evaluate 且 orchestration.publishBlocked=false。只读禁止调用。终稿验收通过、展示评估结果及共享策略影响范围后调用本 tool 获取唯一一次文字保存确认；无 toolActionApproval 时返回 needs_confirmation 并提示用户回复「确认保存」或「取消」，绝不会写入。用户文字明确确认后，上层原样合并 approvalRequest.retryInput 重试；不得要求点击按钮",
   input: UpdatePolicyInputSchema,
   output: UpdatePolicyOutputSchema,
   execute: async (input, ctx) => {
@@ -53,6 +55,8 @@ export const updatePolicyTool = defineTool({
       basePolicyVersion: input.basePolicyVersion,
       patch: input.patch,
     });
+
+    const check = await readActionCheck(input);
 
     // Tool policy guard
     const digest = createHash("sha256")
@@ -98,11 +102,22 @@ export const updatePolicyTool = defineTool({
       throw new Error("更新策略成功但响应数据为空");
     }
 
+    let policy;
+    try {
+      policy = await currentPolicy(input.tenantId, data.policyVersion);
+      if (data.tenantId !== input.tenantId || data.policyVersion === input.basePolicyVersion ||
+          actionDigest(policy) !== (check?.actionDigest ?? actionDigest(data.policy))) {
+        throw new Error("新版本或有序动作与预期不符");
+      }
+    } catch (error) {
+      throw new Error(`服务端已接受写入，回读核验失败，请检查当前策略，勿重复提交。原因：${String(error)}`);
+    }
+
     return {
       tenantId: data.tenantId,
       source: data.source,
       policyVersion: data.policyVersion,
-      policy: data.policy as Record<string, unknown>,
+      policy,
       warnings: data.warnings,
     };
   },

@@ -17,6 +17,19 @@ npm 包名：`@roll-agent/reply-policy-tuner-agent`
 
 ---
 
+## 有序动作与终稿核对（上层和子 Agent 必读）
+
+**回复策略可以调整表达方式、信息展示范围和沟通顺序，但不得影响事实的准确性与完整性。** 候选人明确提问时，先依据可核实的证据回答，保留影响判断的必要条件，再按策略推进。证据不足时说明哪些信息待核实，必要时追问。检索方式由服务端决定。
+
+- 先读取完整策略。在目标环境用只读校验验证动作支持。保留 `stageGoals.<阶段>.actions` 全数组、条件和顺序，每阶段最多 8 项。无动作或明确清空为 `[]` 时用 `ctaStrategy`（推进文案），禁止从文案推导动作。已有动作时改文案须带完整数组，禁止传空值或全量遗漏。私域不继承其他阶段动作。
+- 仅 `ask_schedule`（询问排班）需要 `topic`（主题，去首尾空白后 1～64 字）。另支持 `invite_location`（邀请发位置）和 `invite_wechat`（邀请交换微信）。`when`（执行条件）中的 `firstTurn`（是否首轮）、`locationMissing`（是否缺位置）、`jobSearchReason`（检索原因）、`ageGateStatus`（年龄资格状态）须同时满足。已知信息不重复问，遵守提问上限和年龄限制，私聊跳过微信邀请。
+- 同版本和补丁依次校验、预览、评估。对照规范化策略和差异，向运营按顺序展示动作、主题和条件。预览和评估复用招聘账号、主样本与历史。收到版本冲突后重读并重新提案。
+- **先验收终稿，再进入保存分支**。逐侧对照选中动作与实际话术，检查目标阶段、内容、顺序、已知信息、问句数和具体事实主张。非空配置下 `selectedActions`（本轮选中类型）为 `[]` 表示全部跳过，禁止用旧文案补回。缺失、未命中目标阶段、实际动作不符或审核失败时停止保存。候选人明确问岗且匹配岗位数从正数降至 0 时阻断保存。其他检索差异仅告警，展示事实变化重点提醒。详见 `references/orchestration.md` 的终稿验收。只读联调到评估结束，禁止发起写入。
+
+### 运营目标核对（与安全结论分列）
+
+评估前用候选人原话、历史和运营意图确定必答项、不应主动展开的内容及期望动作。评估后按样本编号逐侧读取 `goalReview`（运营核对提示和薪资追加诊断），用实际终稿逐项判定。分别报告答疑、范围、动作及顺序，引用最短证据，标明达成、未达成、待确认或无终稿。不能把选中动作、通过审核、提及微信或质量裁判胜出视为达成。明确提问时，只有先回答或作必要澄清，再按期望执行动作，且不额外推广，才算完整达成。原策略也有的问题单列。运营提醒不改变安全门禁，继续遵守终稿验收与保存确认规则。
+
 ## 上层编排 Agent（必读）
 
 你是**编排方**，不是运营话术接口。你可以使用 `tenantId`、`orchestration`、`roll run --json` 等技术字段；**向运营展示时必须口语化**，不得暴露 JSON 字段名、API 名、tool 名。
@@ -25,25 +38,18 @@ npm 包名：`@roll-agent/reply-policy-tuner-agent`
 
 | 谁做 | 做什么 |
 |------|--------|
-| **你（上层）** | 多 Agent 串联、`recruiterUsername` 采集、读 `orchestration` 分支、循环 Propose、**仅在允许发布时**调用 `update_policy` 获取文字保存确认 / 处理 `needs_confirmation` |
+| **你（上层）** | 多 Agent 串联、`recruiterUsername` 采集、读 `orchestration` 分支、最多修正一次、**仅在允许发布时**调用 `update_policy` 获取文字保存确认 / 处理 `needs_confirmation` |
 | **reply-policy-tuner-agent** | 策略 CRUD、validate/evaluate/preview、生成 `orchestration`、**evaluate 门禁**、对运营说话 |
 | **browser-use-agent** | `browser_status` → `open_platform` → `zhipin_get_username` |
 | **你（上层）不做** | 代替 tuner 跟运营长篇聊策略细节；硬阻断时替用户「决策是否仍要写入」 |
 
-### 用户决策门禁（必读）
+### 自动评估与唯一保存确认
 
-**有两个用户确认点：**
-1. **preview 之后**：展示策略修改 + 话术对比后，提示用户回复「确认评估」继续，或直接说明调整内容（**非落库确认**）
-2. **evaluate 之后**：展示评估结果并调用 `update_policy` 获取确认提示；用户回复「确认保存」或「取消」（**唯一写入确认**）
-
-| 阶段 | Tool | 要不要问用户 | 说明 |
-|------|------|--------------|------|
-| 校验 | `validate_patch` | **否** | `valid: true` 只表示 patch 合法 → **紧接着自动 preview** |
-| 预览 | `preview_policy_effect` | **是（进入评估的确认点）** | 先展示策略修改内容 + 新旧话术对比 → 提示用户回复「确认评估」或直接说明调整内容；**这不是落库确认** |
-| 评估 | `submit_evaluate_policy_patch` | **否** | 用户确认评估后执行；固定 1 条 primary + 1～2 条 regression，默认 1 条 related（修改相关）+ 1 条 general（通用观察）；general 的新增事实问题只告警 |
-| **落库** | `update_policy` | **是（文字保存确认）** | evaluate 已展示且门禁允许后调用，返回 `needs_confirmation` 与文字提示；用户明确回复「确认保存」后，上层原样合并 `approvalRequest.retryInput` 重试并落库；回复「取消」则停止 |
-
-**凡可能落库的改动：** 运营必须先看到**完整 evaluate 结果**与对比，再对 **update_policy** 明确拍板；编排层不得代填、不得抢跑。
+- 先识别账号、权限与目标，需求有歧义才澄清。只查看时只读策略，只要方案或预览时止于指定步骤。明确修改需求默认自动校验、预览、构建样本并评估，不要求中途确认。只读联调可以评估，始终禁止调用写入工具、请求保存或发送消息。
+- 评估后按原话逐条验收。调用 `format_policy_preview`（运营报告），传入 `review`（验收结果）。原样带入本轮 `orchestration`（安全结论）和绑定解析的 `scope`（影响范围）。`finalAccepted`（终稿验收）须核对阶段、选中动作与实际顺序、问题数量及事实。缺失、动作不符或应验证的目标阶段未覆盖时不通过。独立填写 `goal`（达成、未达成或待核实）、`findings`（交付数量、目标证据和重要风险）、`readOnly`（只读）和 `revision`（初次 0，修正后 1）。
+- 同一需求最多自动修正一次。仅当真实回复或策略明确暴露可解决的缺口时填写 `correction`（依据和最小改法）。共同失败、证据不足、审核波动、超时本身均不足以触发修正。禁止为通过而删减样本、变更事实来源或放宽保护。收到“修正一次”后先将次数置 1，保留原结果，按原需求只改必要字段，换新补丁并复用账号、问题、历史和样本，完整重做校验、预览、评估及验收。仍有问题即报告，不重置次数。工具已有的超时重试另计，不得原样重跑事实拒绝。
+- 默认简报先给结论，再展示改了什么、候选人原话及真实新旧回复、安全与目标、失败原因和影响范围。提醒共享策略可能影响其他绑定账号，列出已核实的账号，明细不可得时不承诺仅影响当前账号。技术明细按需展开，不隐藏重要告警、无终稿或修正前失败。
+- 安全阻断或终稿验收失败为“禁止保存”。安全与终稿通过但目标未达成、待核实或有质量提醒为“建议调整”，说明差距后允许用户决定。通过且目标达成为“推荐保存”。只读或报告下一步为“停止”时结束。仅非只读且下一步为“请求保存确认”时，展示报告后调用 `update_policy` 获取唯一文字确认。用户明确回复「确认保存」才可原样带回授权写入并回读核验，取消即停止。更改需求须重新评估。
 
 ### 标准调用顺序
 
@@ -70,32 +76,19 @@ npm 包名：`@roll-agent/reply-policy-tuner-agent`
 
 2. [分析影响面 → 生成 patch] → validate_patch
    → **生成 patch 前必须先分析**：对照 get_policy 返回的完整策略结构，逐模块检查用户需求会涉及哪些字段
-   → 分析完成后一次性生成覆盖所有相关模块的 patch，避免单点修改后 preview 发现遗漏再迭代
+   → 检查全局影响，调整推进方式默认采用方案 A，仅修改目标阶段的完整有序动作数组，例外见下文生成方法论
    → **方案展示前一致性门禁**：把 patch 与完整当前策略合并理解，检查相同回复行为是否存在相反指令、是否遗漏更高优先级配置、是否触发既有安全/事实规则
    → 可解决的冲突必须在内部修正并合并进同一方案后再展示；不可调整的安全冲突须一开始说明限制并给出可执行替代方案
    → 禁止先向用户推荐一个方案，再引用当前策略反驳该方案
    → valid 则**直接**进入步骤 3
 
-3. preview_policy_effect + format_policy_preview
-   → 先向运营展示**策略修改内容**（这次改了哪些设置），再展示**修改前后话术对比**
-   → 展示后固定提示：「请回复『确认评估』继续，或直接告诉我需要调整的内容。」
-   → **在此处停顿等待用户确认**：
-     · 用户明确回复「确认评估」或语义等价的明确同意 → 进入步骤 4
-     · 用户说明调整内容 → 回到步骤 2 重新生成 patch
-     · 回复含糊 → 仅追问是否确认评估，不自动继续
-   → **禁止**在此处问「确认落库/写入吗」「要我保存吗」；用户同意评估 ≠ 同意落库
+3. preview_policy_effect → 核对预览终稿。动作异常先停下排查，禁止带异常继续。
+4. 默认自动 build_evaluate_cases → submit_evaluate_policy_patch，沿用同一招聘账号、预览主样本和历史。
 
-4. [用户确认评估后] 复用本轮已解析并校验的 recruiterUsername + tenantId
-   → build_evaluate_cases(tenantId, basePolicyVersion, patch, recruiterUsername,
-     previewSampleMessage=preview_policy_effect.sampleMessage, cases)
-   → submit_evaluate_policy_patch(tenantId, basePolicyVersion, patch, cases)
-   → **读 JSON 的 orchestration**；向运营展示 evaluationSummaryMarkdown
    → tool 要求 1 条本次目标 primary + 1～2 条 regression，至少 1 条 related；默认生成 1 条 related + 1 条 general；超时时优先保留 related 重试；两次都超时则报错
 
-5. 按 orchestration.action 决策（见下表）
-   → 展示 evaluate 结果后调用 `update_policy` 获取唯一一次文字保存确认
-   → 首次调用只返回 `needs_confirmation`、不会写入；提示用户回复「确认保存」或「取消」
-   → 用户文字明确确认后，上层原样合并 `approvalRequest.retryInput` 重试；不得要求点击按钮
+5. 核对安全结论及实际终稿，按“自动评估与唯一保存确认”生成报告并执行下一步。
+
 ```
 
 细节与 batch 示例：`references/orchestration.md`。
@@ -110,10 +103,12 @@ npm 包名：`@roll-agent/reply-policy-tuner-agent`
 
 - 必须且只能提供 **1 条 primary**，复用本次 preview 或用户明确提出的问题；不得自行补充地点、薪资等其他主样本
 - regression 必须提供 1～2 条并声明 `regressionScope`；至少 1 条 `related`，默认生成 1 条 related + 1 条 `general`
+- 每条样本必填 `explicitJobInquiry`（是否明确问岗）。按候选人当轮原话和上下文判断，询问在招、可选岗位或具体岗位详情填 `true`（是），仅问候、报住址或说明出勤意愿填 `false`（否）。不得按检索结果倒推或在评估时改标。
 - related 根据用户意图和完整 patch 语义生成；general 可覆盖地点、薪资等通用场景。相关性由 Agent 语义判断，不写关键词正则
 - 每条 case 后端需 base + draft 双路 LLM 推理 + Judge 评分，case 越多越容易触发超时
 - `submit_evaluate_policy_patch` 会再次强制要求 **1p+1～2r**，零回归会被拒绝，多余回归会被裁掉
-- **超时自动降级重试（tool 内置）**：首次评估超时时，优先保留 **1 条目标 primary + 1 条 related regression** 重试一次；
+- 草稿仅因语义审核超时或未完成而失败且无其他阻断时，工具保持版本、补丁、绑定和整批样本不变，自动重评一次。与网络超时共用一次重试。内容拒绝、跨岗位混用或无依据承诺须先排查，禁止反复重评。原策略和草稿均不可交付时分别说明原因，仍阻断保存，不能仅归因于本次修改。
+- **网络超时自动降级重试（tool 内置）**：首次评估超时时，优先保留 **1 条目标 primary + 1 条 related regression** 重试一次；
   - 重试成功 → warnings 会标注已精简样本，需向运营说明结论基于精简样本
   - 重试仍超时 → tool 报错，向运营说明服务繁忙、稍后重试，**不得**跳过评估直接写入
 - 用户明确提出多个修改点时，仍只选最核心的一条作为 primary，其余直接相关场景标为 regression；不得把通用安全题库全部塞入本次评估
@@ -126,11 +121,11 @@ npm 包名：`@roll-agent/reply-policy-tuner-agent`
 - primary / related regression 中本次新增 Fact 问题阻断；general regression 中本次新增 Fact 问题只告警
 - 历史事实问题和旧版响应的历史标签只提醒，不能抵消草稿失败或终稿硬违规。
 - 修改语气时，地点、薪资等 general 回归的事实问题不得覆盖本次语气目标的评估结论
-- 分支仍只读 `orchestration.publishBlocked`；不要用服务端原始 aggregate 覆盖本地增量结论
+- 终稿核对通过后，工具分支读 `orchestration.publishBlocked`；不要用服务端原始 aggregate 覆盖本地增量结论
 
 ### 机器可读：`submit_evaluate_policy_patch` 返回
 
-**分支唯一依据**：`orchestration.action`（及 `publishBlocked` / `mandatoryPublishReady`）。
+**下表请求确认仅适用于非只读、终稿验收通过且无需继续修正的场景**：`orchestration.action`（及 `publishBlocked` / `mandatoryPublishReady`）。
 
 ```json
 {
@@ -150,7 +145,7 @@ npm 包名：`@roll-agent/reply-policy-tuner-agent`
 
 | `orchestration.action` | 上层下一步 | 能否请求保存确认 |
 |------------------------|------------|------------------------|
-| `rollback_to_propose` | 解释硬阻断原因，协助改 patch → 重新 validate → evaluate | **否** |
+| `rollback_to_propose` | 解释原因，仅在有依据且未修正过时修正一次 | **否** |
 | `decide_with_warnings` | 展示 Judge 告警与对比后调用 `update_policy`，提示用户回复「确认保存」或「取消」 | **是**（须本次无新增 Hard/Fact 阻塞） |
 | `ready_to_publish` | 展示对比与评估后调用 `update_policy` 获取文字保存确认 | **是** |
 
@@ -159,7 +154,7 @@ npm 包名：`@roll-agent/reply-policy-tuner-agent`
 **编排层逻辑：**
 
 ```text
-update_policy 允许 ⟺ orchestration.publishBlocked === false
+实际写入须非只读、已展示影响范围、已确认保存且 终稿验收通过且 orchestration.publishBlocked === false
                  ∧ toolActionApproval 有效
 ```
 
@@ -171,7 +166,7 @@ update_policy 允许 ⟺ orchestration.publishBlocked === false
 4. 不满足时 tool 返回 `code: publish_not_allowed`，**不会写入**
 5. `update_policy` 强制至少为 **confirm**：首次调用只返回 `needs_confirmation`；用户明确回复「确认保存」后，上层带内部 `toolActionApproval` 重试才落库；配置 `deny` 仍优先
 
-`summary.recommendedForPublish` 是服务端原始 aggregate，可能因历史已有问题为 false，**仅作对照**；能否请求保存确认以 `orchestration.publishBlocked` 为准。
+`summary.recommendedForPublish` 是服务端原始 aggregate，可能因历史已有问题为 false，**仅作对照**；通过终稿验收后，能否请求保存确认以 `orchestration.publishBlocked` 为准。
 
 ### 硬阻断时对运营怎么说（必读）
 
@@ -180,7 +175,7 @@ update_policy 允许 ⟺ orchestration.publishBlocked === false
 - **禁止**问「是否仍要写入 / 确认修改」
 - **禁止**编造「硬阻断不影响无关字段」「mandatoryPublishReady=false 确认后可 publish」等规则
 - 用口语说明：哪些样本出了什么问题（Hard Gate / 事实不符），下一步怎么改 patch
-- 引导回到 Propose → validate → evaluate，**不要**调用 `update_policy`
+- 仅有明确依据且未修正过时，更改补丁并重新校验、预览、评估，**不要**调用 `update_policy`
 - **Fact 阻塞（如 `contradicted_location`）时**：区分 **Reply Authority 门店/绑定证据** 与 **策略 `factGate` 禁止项**；向运营说明扩门店证据或改 patch/样本，**禁止**提议「先删 `forbiddenWhenMissingFacts` 里具体城市/区域承诺再保存」
 - 用户说「先保存 / 门店数据后配 / 策略已允许多城市」在 `publishBlocked === true` 时**不是**发布确认，仍禁止 `update_policy`
 
@@ -229,16 +224,13 @@ tool 失败返回结构化错误（`StructuredToolError`）：
 
 **写入确认时序（违反 = 抢跑）：**
 
-- evaluate 展示后，若 `publishBlocked=false`，应在同一轮调用 `update_policy` 获取文字保存确认；不要在调用前增加第三次确认
-- validate 阶段的任何用户肯定（「认可」「继续」「可以」）≠ 落库授权
-- preview 后**必须停顿**，引导用户选择「按这个做评估」还是「继续改策略」；用户确认评估后才执行 evaluate（**不再自动继续 evaluate**）
-- 用户在 preview 后说「评估 / 可以」仅授权 evaluate，**不是**落库授权
-- evaluate 全绿但未展示 `evaluationSummaryMarkdown` 前禁止请求保存确认；用户确认且写入成功前禁止宣称「已生效」
+- 预览有效后默认自动评估。校验或预览时的肯定不授权写入。
+- 未展示运营报告和影响范围、只读、仍需修正或未通过终稿验收时，不得请求保存确认。未成功写入和核验前不得宣称生效。
 
 **evaluate 不可跳过 / 不可绕过：**
 
 - 未跑 evaluate 或 evaluate 超时/失败时，禁止 `update_policy`；禁止提议「跳过评估直接写入」「先保存再评估」
-- 用户补充/修正意图后须完整 validate → evaluate → 展示 → 确认，不得复用旧 evaluate
+- 用户补充/修正意图后须完整 validate → preview → evaluate → 展示 → 确认，不得复用旧 evaluate
 - `update_policy` 的 patch 必须与最近一次 evaluate 的 patch 完全一致（同 tenantId + basePolicyVersion + 内容），否则 Tool 返回 `mismatch`
 
 **硬阻断约束：**
@@ -305,7 +297,17 @@ Schema：`roll agent tools reply-policy-tuner-agent --json`
 
 ### Patch 生成方法论（必读）
 
-**核心原则：先读取完整策略，再分析并消除冲突，最后展示一个可执行方案。**
+**默认方案 A（仅调整推进动作）。** 先读完整策略。若现有策略已满足目标，不生成补丁。调整推进方式时，默认只提交目标阶段的 `stageGoals.<阶段>.actions`（完整有序动作数组）。保留无关动作的相对顺序、条件和主题，不重复添加，只有明确要求清空时才提交空数组。沿用原有阶段目标、推进文案、人设、事实和安全约束。
+
+答疑原则用于验收，不自动追加到 `primaryGoal`（阶段目标）。仅当动作无法表达用户明确要求，或核实存在具体冲突、缺口时，说明原因并最小化修改相关字段，不跨字段重复。评估未通过时先定位原因，不自动扩写文案或放宽安全规则。
+
+**失败归因与复核。** 逐侧核对 `factReview`（事实诊断）的初稿、改写后、最终问题和脱敏主张，结合岗位序号、薪资片段、适用范围及原始问题分析。片段不代表完整语义，候选数、岗位顺序均不能证明在招。原句或对应证据缺失时标记无法归因。仅当同一对象、时段的明确证据支持被拦原句时标记疑似误判，矛盾时指出生成或改写问题。两侧均失败先查共同原因，仅草稿失败再核查变更。
+
+**稳定性与针对性修正。** 复测须对齐账号、版本、补丁、原话和历史，保留各轮结果（含 `firstAttempt`，即重试前诊断），对比检索摘要、终稿和审核变化。结果波动不直接归因于审核，不挑选成功结果。沿用既有重试限制，事实拒绝不自动重试。只在核实具体缺口后提出最小修正，跨岗混用则限定事实适用对象，主动展开则收敛回答范围，状态不明则先核实。建议不自动写入方案 A，修改后须重新校验、预览、评估。诊断不改变安全阻断或只读边界。
+
+**回答范围。** 事实依据决定哪些内容可以说，候选人当前的问题决定需要说哪些内容。只补充正确理解答案所需的条件。不同对象的答案有差异时，先明确适用对象或分别说明差异，不把局部事实泛化。将这些原则用于检查，不默认整段写入补丁。
+
+**按问题选择证据。** 只回答所问，保留必要条件。核对品牌、城市、门店、岗位和适用时段，逐项确认事实属于同一岗位。多个岗位分别说明，不得拼接不同门店的薪资、福利和排班。不能凭同名地点或候选数量断言附近在招。待遇有差异且岗位不明确时先澄清；缺乏证据时说明待核实。答疑后再按阶段规则推进。
 
 生成 patch 前，必须调用不带 `section` 的 `get_policy` 并对照完整策略 JSON，按以下方法分析用户需求的影响面：
 
@@ -327,13 +329,13 @@ Schema：`roll agent tools reply-policy-tuner-agent --json`
 
 2. **逐模块扫描**：对照当前策略的每个模块，问自己"如果只改了其他模块但这个模块不动，回复是否仍会违反用户意图？"
    - `persona`（tone / professionalIdentity / empathyStrategy）
-   - `stageGoals.*`（每个阶段的 ctaStrategy / disallowedActions / guidances）
+   - `stageGoals.*`（每个阶段的 actions / ctaStrategy / disallowedActions / guidances）
    - `qualificationPolicy`（年龄/经验等判定策略）
    - `hardConstraints.rules`（生成后拦截规则）
    - `industryVoices`（行业话术模板）
 
 3. **识别执行优先级冲突**：策略各层有优先级关系——
-   - `stageGoals.*.ctaStrategy` 直接指导 LLM "这个阶段该怎么做"，权重很高
+   - 有非空动作时以有序动作为准，其余阶段按推进文案执行
    - `persona.empathyStrategy` 是通用指导，权重低于具体阶段策略
    - `hardConstraints.rules` 是生成后拦截，只能兜底不能指导生成方向
    - 如果用户意图需要**改变生成行为**（而非拦截），必须改到 stageGoals/persona 层，不能只靠 hardConstraints
@@ -344,25 +346,25 @@ Schema：`roll agent tools reply-policy-tuner-agent --json`
 
 | 错误做法 | 正确做法 |
 |----------|----------|
-| 只在 hardConstraints 加禁令，不改 stageGoals | 同时修改 hardConstraints（兜底拦截）+ stageGoals（改变生成方向） |
-| 只改 persona.empathyStrategy，不动 stageGoals.*.ctaStrategy | 如果 ctaStrategy 与新意图矛盾，必须同步修改 |
-| 改一个模块 → preview → 发现不够 → 再改一个 → preview → 再改 | 一次分析所有影响模块 → 一次性生成完整 patch → 一次 preview 验证 |
+| 只在 hardConstraints 加禁令，不改 stageGoals | 优先调整目标阶段，保留已有安全规则，不为语气或推进偏好追加硬禁令 |
+| 只改 persona.empathyStrategy，不动 stageGoals.*.ctaStrategy | 仅在推进文案实际生效且与新意图冲突时调整，已有非空动作时以动作为准 |
+| 改一个模块 → preview → 发现不够 → 再改一个 → preview → 再改 | 全局检查冲突 → 提交最小补丁 → 预览验证 |
 | 写了 patch 才去看当前策略长什么样 | 先完整阅读 get_policy 结果，理解 9 个模块各自的当前状态 |
 | 先推荐方案，再用现有规则否定方案 | 展示前完成一致性检查；可解决则合并修改，不可解决则直接给替代方案 |
 
-#### 示例：用户说"不要回答跟沟通职位相关的问题"
+#### 示例：运营希望优先引导交换微信，不主动展开岗位详情
 
-分析：
-- ❌ 只加 hardConstraints 规则 → LLM 仍会生成岗位回答，拦截后回复变空或不自然
-- ❌ 只改 persona.empathyStrategy → stageGoals.job_consultation.ctaStrategy 仍指导 LLM 回答岗位问题
-- ✅ 需要同时改：
-  1. `persona.empathyStrategy` — 明确"忽略模板岗位信息"
-  2. `stageGoals.trust_building.disallowedActions` — 加禁止项
-  3. `stageGoals.job_consultation.ctaStrategy` — 把"回答岗位问题"改为"不主动展开"
-  4. `stageGoals.job_consultation.disallowedActions` — 加禁止项
-  5. `hardConstraints.rules` — 兜底拦截
+假设岗位咨询阶段原来没有动作，现有指导已满足按需答疑，只缺微信邀请。方案 A 的完整补丁如下。
 
-这样一次 preview 就能验证效果，不需要迭代 3 轮。
+```json
+{"stageGoals":{"job_consultation":{"actions":[{"type":"invite_wechat"}]}}}
+```
+
+此例仅适用于上述需求，其他场景按用户目标选择动作。生成方案时，检查人设、阶段目标和禁止项是否把“不主动展开”写成了“即使候选人问了也不回答”。只调整有冲突的指导，保留依据证据答疑的要求。不要把交换微信设为获取答案的前提。
+
+- 候选人只打招呼时，可简短回应，按当前阶段和渠道规则推进。
+- 候选人问“附近有兼职吗？”且有符合条件的在招证据时，先回答有没有，再视情况邀请交换微信。无需列出所有门店。
+- 候选人问“时薪多少？”且不同班次时薪不同时，说明对应班次和时薪。若只有补贴证据，说明时薪待核实，不能把补贴当作时薪。
 
 ---
 
@@ -381,14 +383,10 @@ Schema：`roll agent tools reply-policy-tuner-agent --json`
 上层已完成 Resolve（tenantId + `recruiterUsername`）后，你按序协助运营：
 
 1. `get_policy`（不传 `section`）→ 读取完整策略，内部记 `basePolicyVersion`（= `policyVersion`）；向运营展示 `operatorSummary`
-2. 对话 Diagnose → **分析影响面 + 方案展示前一致性门禁** → 内部消除可解决的策略冲突 → 一次性生成覆盖所有相关模块的 `patch`（严禁改 judge rubric）；禁止展示后再自我否定
+2. 对话 Diagnose → **分析影响面 + 方案展示前一致性门禁** → 内部消除可解决的策略冲突 → 生成最小补丁（严禁改 judge rubric）；禁止展示后再自我否定
 3. `validate_patch` → 校验通过则自动继续 preview，不向运营要确认
-4. `preview_policy_effect` + `format_policy_preview` → 展示**策略修改内容** + **新旧话术对比**
-   → 提示运营回复「确认评估」继续，或直接说明调整内容；**在此停顿等文字确认**
-   → 选「继续改」→ 回到第 2 步重新生成 patch
-5. [运营确认评估后] `submit_evaluate_policy_patch` → 展示评估摘要
-6. 按 `orchestration.action` 向运营解释（本次新增硬阻断 / 历史问题告警 / Judge 告警 / 可发布）
-7. **仅**在 orchestration 允许且 Tool 门禁会通过时，调用 `update_policy` 获取文字保存确认；用户回复「确认保存」后重试 → `get_policy` 验证
+4. 预览有效后默认自动构建样本并评估，再按「自动评估与唯一保存确认」核对终稿、生成报告、决定是否修正。只读到此结束。
+5. 仅当报告允许请求保存确认时，按下表处理。
 
 ### 各分支对运营怎么说
 
@@ -408,9 +406,9 @@ Schema：`roll agent tools reply-policy-tuner-agent --json`
 - Judge 失败：「有质量提醒，建议先调整；全部评估通过后再保存」
 - 高危 reset / 开放 factGate：影响 + 风险
 
-### 两次确认
+### 唯一保存确认
 
-第一次是 preview 后回复「确认评估」；第二次是 evaluate 后回复「确认保存」或「取消」。不依赖按钮，也不增加第三次确认。用户明确确认保存后，由**上层**原样合并 `approvalRequest.retryInput` 重试（见 `references/orchestration.md`）。
+用户明确确认保存后，由上层原样合并 `approvalRequest.retryInput` 重试。
 
 ### 禁止（子 Agent）
 

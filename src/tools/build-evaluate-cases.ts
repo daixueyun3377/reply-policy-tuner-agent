@@ -4,6 +4,7 @@ import { buildEvaluateTargetInput } from "../services/reply-authority-client.ts"
 import { BuiltCaseSchema } from "../types/reply-policy.ts";
 
 const CaseInputSchema = z.object({
+  explicitJobInquiry: BuiltCaseSchema.shape.explicitJobInquiry,
   caseId: z.string().min(1).describe("用例 ID"),
   role: z.enum(["primary", "regression"]).describe("primary=本次目标样本；regression=回归样本"),
   regressionScope: z
@@ -98,6 +99,7 @@ export const buildEvaluateCasesTool = defineTool({
 
     const builtCases = cases.map((item) => ({
       caseId: item.caseId,
+      explicitJobInquiry: item.explicitJobInquiry,
       role: item.role,
       ...(item.regressionScope !== undefined
         ? { regressionScope: item.regressionScope }

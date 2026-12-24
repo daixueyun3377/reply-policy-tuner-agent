@@ -1,3 +1,7 @@
+import { factExcerpt } from "../fact-excerpt.ts";
+import { reviewFacts } from "./fact-review.ts";
+import { reviewReplyGoals } from "./goal-review.ts";
+import { formatSelectedActions } from "./policy-path-labels.ts";
 import type { EvaluatePatchResponse } from "../types/reply-policy.ts";
 import {
   deriveEvaluationGateDecision,
@@ -18,12 +22,10 @@ function formatFactIssues(
   return issues
     .map((issue) => {
       const parts = [issue.code];
-      if (issue.claim !== undefined && issue.claim.length > 0) {
-        parts.push(`「${issue.claim}」`);
-      }
-      if (issue.expected !== undefined && issue.expected.length > 0) {
-        parts.push(`期望：${issue.expected}`);
-      }
+      const claim = factExcerpt(issue.claim);
+      const expected = factExcerpt(issue.expected);
+      if (claim) parts.push(`主张片段「${claim}」`);
+      if (expected) parts.push(`期望片段「${expected}」`);
       return parts.join(" ");
     })
     .join("；");
@@ -43,6 +45,7 @@ function describeSide(
   label: string,
   reply: EvaluatePatchResponse["cases"][number]["draft"],
   evidence: EvaluatePatchResponse["cases"][number]["evidenceSummary"],
+  explicitJobInquiry?: boolean,
 ): string[] {
   const d = reply.diagnostics;
   const lines: string[] = [];
@@ -57,6 +60,11 @@ function describeSide(
       .filter(Boolean).join(" / ") || (reply.suggestedReply.trim() ? "服务端判定失败" : "回复为空"));
     add("错误", reply.error);
   }
+  const review = reviewReplyGoals(reply, explicitJobInquiry);
+  add("运营目标（独立于安全门禁）", [review.status, ...review.checks].join("，"));
+  add("薪资追加诊断", review.salarySource);
+  if (d?.selectedActions) add("选中动作", formatSelectedActions(d.selectedActions));
+  add("语义审核", d?.semanticChecks);
   add("初稿标签", d?.initialGateViolations);
   add("初稿阻断码", d?.initialBlockingCodes);
   add("改写记录", d?.rewrites);
@@ -131,7 +139,7 @@ function partitionByBaseline<T>(
  */
 export function formatEvaluationSummaryMarkdown(
   data: EvaluatePatchResponse,
-  options: EvaluationCaseScopeOptions & { judgeEnabled?: boolean } = {},
+  options: EvaluationCaseScopeOptions & { jobInquiries?: ReadonlyMap<string, boolean>; judgeEnabled?: boolean; retrievalWarnings?: readonly string[]; retryNotice?: readonly string[] } = {},
 ): string {
   const { summary } = data;
   const orchestration = deriveEvaluationOrchestration(data, options);
@@ -174,7 +182,7 @@ export function formatEvaluationSummaryMarkdown(
     "",
     "| 检查层 | 结果 | 编排含义 |",
     "| --- | --- | --- |",
-    `| L1 Hard Gate | ${gateResultLabel(!gateDecision.hardBlocked, gateDecision.hardBlocked)} | 草稿不可交付或终稿硬违规均阻断 |`,
+    `| L1 Hard Gate | ${gateResultLabel(!gateDecision.hardBlocked, gateDecision.hardBlocked)} | 草稿不可交付、终稿硬违规、动作异常或明确问岗时匹配岗位从有降为零均阻断 |`,
     `| L3 Fact Verification | ${gateResultLabel(!gateDecision.factBlocked, gateDecision.factBlocked)} | primary/related 新增问题阻断；general 新增问题只告警 |`,
     judgeRow,
     `| 硬性可发布（Hard+Fact） | ${orchestration.mandatoryPublishReady ? "✅ 是" : "❌ 否"} | 与 Judge 无关的发布前置条件 |`,
@@ -184,6 +192,9 @@ export function formatEvaluationSummaryMarkdown(
     "",
     `草稿失败数（服务端）${summary.draftFailures}，回归提醒 ${summary.regressionWarnings} 条（提醒本身不阻断）`,
     "",
+    ...(options.retryNotice ?? []),
+    ...(options.blockingIssues ?? []),
+    ...(options.retrievalWarnings ?? []).map(warning => `- 检索提醒 · ${warning}`),
     "### 各样本详情",
     "",
   ];
@@ -205,9 +216,14 @@ export function formatEvaluationSummaryMarkdown(
     lines.push(`| 回复 | ${escapeCell(item.base.suggestedReply) || "（空）"} | ${escapeCell(item.draft.suggestedReply) || "（空）"} |`);
     lines.push("");
     lines.push(
-      ...describeSide("基线", item.base, item.baseEvidenceSummary),
-      ...describeSide("草稿", item.draft, item.evidenceSummary),
+      ...describeSide("基线", item.base, item.baseEvidenceSummary, options.jobInquiries?.get(item.caseId)),
+      ...describeSide("草稿", item.draft, item.evidenceSummary, options.jobInquiries?.get(item.caseId)),
     );
+    const review = reviewFacts(item);
+    lines.push(`- 事实诊断（仅供核查）　${review.comparison}`, ...review.guidance.map(text => `- ${text}`));
+    if (replyUnavailable(item.base) && replyUnavailable(item.draft)) {
+      lines.push("- 原策略与草稿均不可交付，仍阻断保存。请先检查两侧失败原因，不能仅归因于本次修改。");
+    }
     if (item.comparison?.draftIntroducedInitialGateViolations) lines.push("- 新增初稿标签（仅诊断）");
     if (item.comparison?.draftIntroducedAdvisoryViolations) lines.push("- 新增建议（不阻断）");
     const gateDelta = partitionByBaseline(

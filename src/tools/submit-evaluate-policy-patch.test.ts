@@ -21,6 +21,7 @@ function builtCase(
 ) {
   return {
     caseId,
+    explicitJobInquiry: false,
     role,
     ...(regressionScope !== undefined ? { regressionScope } : {}),
     input: {
@@ -200,6 +201,90 @@ describe("submit_evaluate_policy_patch Judge configuration", () => {
         await assert.rejects(updatePolicyTool.execute({ ...input, reason: "测试" }, ctx), /暂时不能写入/);
         assert.equal(requests.length, 2);
       }
+    });
+  }
+});
+
+describe("语义审核重试", () => {
+  for (const scenario of ["恢复", "连续失败", "版本变化", "事实拒绝", "问岗归零", "网络超时后审核失败"]) {
+    it(scenario, async t => {
+      const dir = await mkdtemp(join(tmpdir(), "audit-gate-"));
+      setEvaluateGateStoreDirForTests(dir);
+      t.after(async () => {
+        setEvaluateGateStoreDirForTests(undefined);
+        await rm(dir, { recursive: true, force: true });
+      });
+      for (const [key, value] of Object.entries({
+        REPLY_AUTHORITY_URL: "https://ras.test", REPLY_AUTHORITY_BEARER_TOKEN: "test",
+      })) {
+        const old = process.env[key];
+        process.env[key] = value;
+        t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+      }
+      const input = {
+        tenantId: "tenant-a", basePolicyVersion: "v1", patch: { persona: { tone: "自然" } },
+        cases: [
+          { ...builtCase("p", "primary"), explicitJobInquiry: true },
+          builtCase("r", "regression", "related"), builtCase("g", "regression", "general"),
+        ],
+      };
+      const requests: string[] = [];
+      const transportTimeout = scenario === "网络超时后审核失败";
+      t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+        const body = String(init.body);
+        requests.push(body);
+        if (transportTimeout && requests.length === 1) throw new DOMException("timeout", "AbortError");
+        const { cases } = JSON.parse(body) as { cases: typeof input.cases };
+        const failed = scenario !== "恢复" || requests.length === 1;
+        const ok = { stage: "job_consultation", suggestedReply: "你好" };
+        const rejected = scenario === "事实拒绝";
+        const code = rejected ? "semantic_cross_job" :
+          scenario === "连续失败" ? "semantic_incomplete" : "semantic_timeout";
+        const unavailable = { ...ok, suggestedReply: "", diagnostics: {
+          deliverable: false, failure: { stage: rejected ? "fact_gate_regeneration" : "semantic_audit",
+            reason: rejected ? "rejected_after_regeneration" : "semantic_unavailable", blockingCodes: [code] },
+        } };
+        return Response.json({
+          tenantId: input.tenantId, basePolicyVersion: "v1",
+          draftPolicyVersion: scenario === "版本变化" && requests.length > 1 ? "v3" : "v2",
+          warnings: [],
+          summary: { totalCases: cases.length, primaryCases: 1, regressionCases: cases.length - 1,
+            draftFailures: Number(failed), regressionWarnings: 0, hardRecommendedForPublish: !failed,
+            factRecommendedForPublish: !failed, judgeRecommendedForPublish: !failed, recommendedForPublish: !failed },
+          cases: cases.map(({ caseId, role }) => ({
+            caseId, role, base: failed && caseId === "r" ? unavailable : ok,
+            draft: failed && caseId === "r" ? unavailable : ok,
+            ...(scenario === "问岗归零" && caseId === "p" ? {
+              baseEvidenceSummary: { jobEvidence: { candidateCount: 8 } },
+              evidenceSummary: { jobEvidence: { candidateCount: 0 } },
+            } : {}),
+          })),
+        });
+      });
+      const run = submitEvaluatePolicyPatchTool.execute(input, {
+        llm: { generateText: async () => "" },
+        logger: { debug() {}, info() {}, warn() {}, error() {} },
+      });
+      if (scenario === "版本变化") await assert.rejects(run, /版本/);
+      else {
+        const result = await run;
+        assert.equal(result.orchestration.publishBlocked, scenario !== "恢复");
+        if (scenario === "恢复") {
+          assert.match(result.evaluationSummaryMarkdown, /审核超时.*重试一次/);
+          assert.match(result.evaluationSummaryMarkdown, /交付结果变化/);
+          assert.deepEqual(result.firstAttempt.find(c => c.caseId === "r")?.factReview.draft.final, ["semantic_timeout"]);
+        }
+        if (scenario === "事实拒绝") {
+          assert.deepEqual(result.firstAttempt, []);
+          assert.match(result.caseDiagnostics.find(c => c.caseId === "r")!.factReview.comparison, /两侧均有问题/);
+        }
+        if (scenario === "连续失败") assert.match(result.evaluationSummaryMarkdown, /审核未完成.*重试一次/);
+        if (scenario !== "恢复") assert.match(result.evaluationSummaryMarkdown, /原策略与草稿均不可交付/);
+      }
+      if (scenario === "恢复") await assertEvaluatePublishGateAllowsUpdate(input);
+      else await assert.rejects(assertEvaluatePublishGateAllowsUpdate(input));
+      assert.equal(requests.length, scenario === "问岗归零" || scenario === "事实拒绝" ? 1 : 2);
+      if (requests.length === 2 && !transportTimeout) assert.equal(requests[0], requests[1]);
     });
   }
 });

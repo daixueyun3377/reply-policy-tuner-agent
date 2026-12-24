@@ -1,3 +1,4 @@
+import { OperatorReviewSchema, reviewOutcome } from "../presentation/operator-review.ts";
 import { defineTool } from "@roll-agent/sdk";
 import { z } from "zod";
 import {
@@ -10,10 +11,11 @@ import { summarizePolicyForOperator } from "../presentation/policy-summary.ts";
 import { PolicyDiffEntrySchema } from "../types/reply-policy.ts";
 
 const FormatPolicyPreviewInputSchema = z.object({
+  review: OperatorReviewSchema.optional().describe("评估后必填，预览阶段省略"),
   patch: z.record(z.unknown()).describe("待确认的 patch"),
   sampleMessage: z.string().min(1).describe("话术对比使用的示例候选人消息"),
-  currentReply: z.string().min(1).describe("修改前回复（来自 preview_policy_effect）"),
-  previewReply: z.string().min(1).describe("修改后回复（来自 preview_policy_effect）"),
+  currentReply: z.string().describe("修改前回复（来自 preview_policy_effect）"),
+  previewReply: z.string().describe("修改后回复（来自 preview_policy_effect）"),
   stage: z.string().optional().describe("招聘阶段（可选）"),
   policySummary: z
     .record(z.unknown())
@@ -43,16 +45,14 @@ const FormatPolicyPreviewOutputSchema = z.object({
   policyComparisonMarkdown: z.string(),
   replyComparisonMarkdown: z.string(),
   combinedMarkdown: z.string(),
+  next: z.enum(["修正一次", "停止", "请求保存确认"]).optional(),
   policySummary: z.string().optional(),
 });
-
-export const PREVIEW_CONFIRMATION_PROMPT =
-  "请回复「确认评估」继续，或直接告诉我需要调整的内容。";
 
 export const formatPolicyPreviewTool = defineTool({
   name: "format_policy_preview",
   description:
-    "将 validate/preview/evaluate 结果格式化为运营可读的「策略对比 + 话术对比 + 评估摘要」Markdown。首次预览结果末尾固定提示用户回复「确认评估」或直接说明调整内容，不依赖按钮。用户文字确认评估后才执行安全评估；这一步不是落库确认。评估通过并展示后调用 update_policy 获取唯一一次文字保存确认",
+    "按运营视角展示改动、真实话术和影响范围。预览后默认自动评估，用户只看方案时停止。评估后传入 review 获取结论及下一步，详细技术报告按需展开。修正仅限一次，必须重新校验、预览、评估。只读禁止调用写入工具。",
   input: FormatPolicyPreviewInputSchema,
   output: FormatPolicyPreviewOutputSchema,
   execute: async (input) => {
@@ -66,8 +66,8 @@ export const formatPolicyPreviewTool = defineTool({
     const policyComparisonMarkdown = formatPolicyComparisonTable(rows);
     const replyComparisonMarkdown = formatReplyComparisonTable({
       sampleMessage: input.sampleMessage,
-      currentReply: input.currentReply,
-      previewReply: input.previewReply,
+      currentReply: input.currentReply.trim() || "无可交付终稿",
+      previewReply: input.previewReply.trim() || "无可交付终稿",
       ...(input.stage !== undefined ? { stage: input.stage } : {}),
     });
 
@@ -84,22 +84,12 @@ export const formatPolicyPreviewTool = defineTool({
       replyComparisonMarkdown,
     ];
 
-    if (input.evaluationSummaryMarkdown !== undefined && input.evaluationSummaryMarkdown.length > 0) {
-      sections.push("", input.evaluationSummaryMarkdown);
-    }
-
-    if (policySummary !== undefined) {
-      sections.unshift("### 当前策略概览", policySummary, "");
-    }
-
-    if (
-      input.evaluationSummaryMarkdown === undefined ||
-      input.evaluationSummaryMarkdown.length === 0
-    ) {
-      sections.push("", PREVIEW_CONFIRMATION_PROMPT);
-    }
+    const outcome = input.review && reviewOutcome(input.review);
+    if (outcome) sections.unshift(outcome.summary, "");
+    else if (input.evaluationSummaryMarkdown) sections.push("", input.evaluationSummaryMarkdown);
 
     return {
+      ...(outcome ? { next: outcome.next } : {}),
       policyComparisonMarkdown,
       replyComparisonMarkdown,
       combinedMarkdown: sections.join("\n"),

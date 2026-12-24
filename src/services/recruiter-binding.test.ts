@@ -1,3 +1,4 @@
+import { resolveRecruiterBindingTool } from "../tools/resolve-recruiter-binding.ts";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
@@ -76,6 +77,25 @@ describe("recruiter binding cache", () => {
     }
   }
 
+  it("权限通过后展示同租户账号，明细不可得时提示共享影响", async () => {
+    const ctx = { llm: { generateText: async () => "" }, logger: { debug() {}, info() {}, warn() {}, error() {} } };
+    let available = true;
+    globalThis.fetch = async input => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/resolve-recruiter-binding")) return Response.json({
+        tenantId: "demo", recruiterBinding: { platform: "zhipin", username: "甲" },
+      });
+      if (path.endsWith("/auth/context")) return Response.json({ role: "client", clientId: "test", tenantIds: ["demo"], scopes: [] });
+      assert.equal(path, "/tenants/demo");
+      return available ? Response.json({ bindings: { zhipinRecruiters: ["甲", { username: "乙" }] } })
+        : Response.json({}, { status: 403 });
+    };
+    const resolve = () => resolveRecruiterBindingTool.execute({ recruiterUsername: "甲" }, ctx);
+    assert.match((await resolve()).scope, /2 个.*甲、乙/);
+    available = false;
+    assert.match((await resolve()).scope, /可能影响其他绑定账号/);
+  });
+
   it("caches a successful resolution and reuses it without another round-trip", async () => {
     const { calls } = stubFetch((username) =>
       username === "张三" ? { tenantId: "demo-tenant-a" } : undefined,
@@ -112,6 +132,16 @@ describe("recruiter binding cache", () => {
     const previewAgain = await resolveRecruiterUsername("demo-tenant-a", "张三");
     assert.equal(previewAgain.ok, true);
     assert.equal(calls.length, 2, "同一 tenantId+username 第二次应命中缓存");
+  });
+
+  it("指定账号未绑定时不尝试配置账号或默认账号", async () => {
+    process.env["REPLY_POLICY_TUNER_PREVIEW_RECRUITER_USERNAME"] = "配置账号";
+    const { calls } = stubFetch(username =>
+      username === "刘先生" ? undefined : { tenantId: "demo-tenant-a" },
+    );
+    const result = await resolveRecruiterUsername("demo-tenant-a", "刘先生");
+    assert.equal(result.ok, false);
+    assert.deepEqual(calls.map(call => call.body), [{ platform: "zhipin", username: "刘先生" }]);
   });
 
   it("does not cache failures", async () => {

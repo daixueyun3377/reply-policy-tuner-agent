@@ -1,7 +1,8 @@
+import { scopeNotice } from "../presentation/operator-review.ts";
 import { defineTool } from "@roll-agent/sdk";
 import { z } from "zod";
 import { resolveRecruiterUsername } from "../services/recruiter-binding.ts";
-import { getAuthContext } from "../services/reply-authority-client.ts";
+import { getAuthContext, request } from "../services/reply-authority-client.ts";
 import { translateRasHttpError } from "../ras-errors.ts";
 
 const ResolveRecruiterBindingInputSchema = z.object({
@@ -15,7 +16,27 @@ const ResolveRecruiterBindingInputSchema = z.object({
 const ResolveRecruiterBindingOutputSchema = z.object({
   tenantId: z.string(),
   recruiterUsername: z.string(),
+  scope: z.string(),
 });
+
+const bindings = z.object({
+  zhipinRecruiters: z.array(z.union([z.string(), z.object({ username: z.string() })])),
+});
+
+async function describeScope(tenantId: string, username: string) {
+  try {
+    const result = await request({ method: "GET", pathname: `tenants/${encodeURIComponent(tenantId)}` },
+      z.object({ bindings: bindings.optional(), manifest: z.object({ bindings }).optional() }));
+    const list = (result.data?.bindings ?? result.data?.manifest?.bindings)?.zhipinRecruiters ?? [];
+    const names = list.map(entry => typeof entry === "string" ? entry : entry.username);
+    if (names.includes(username) && names.every(name => name.trim() && !/[\r\n]/.test(name))) {
+      return `${scopeNotice}当前绑定的招聘账号共 ${names.length} 个，包括${names.join("、")}。`;
+    }
+  } catch {
+    // 绑定明细不一定可读，不能推断只有本次预览账号受到影响。
+  }
+  return scopeNotice;
+}
 
 export const resolveRecruiterBindingTool = defineTool({
   name: "resolve_recruiter_binding",
@@ -54,6 +75,7 @@ export const resolveRecruiterBindingTool = defineTool({
     return {
       tenantId: resolvedTenantId,
       recruiterUsername: binding.data.username,
+      scope: await describeScope(resolvedTenantId, binding.data.username),
     };
   },
 });

@@ -215,7 +215,7 @@ export interface RasResponse<T> {
 
 export async function request<T>(
   options: RequestOptions,
-  schema: z.ZodType<T>,
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
   configInput?: ReplyAuthorityConfig,
   timeoutOverrideMs?: number,
 ): Promise<RasResponse<T>> {
@@ -555,10 +555,19 @@ export async function previewPolicyEffect(
   }
 
   const data = result.data;
+  if (data.tenantId !== tenantId || data.basePolicyVersion !== body.basePolicyVersion) {
+    throw new Error("预览租户或版本不匹配，请重新读取策略。");
+  }
   return {
     ok: true,
     status: result.status,
     data: PreviewPolicyEffectResponseSchema.parse({
+      basePolicyVersion: data.basePolicyVersion,
+      draftPolicyVersion: data.draftPolicyVersion,
+      recruiterUsername: binding.data.username,
+      baseStage: data.base.stage,
+      baseDiagnostics: data.base.diagnostics,
+      draftDiagnostics: data.draft.diagnostics,
       currentReply: data.base.suggestedReply,
       previewReply: data.draft.suggestedReply,
       stage: data.draft.stage,

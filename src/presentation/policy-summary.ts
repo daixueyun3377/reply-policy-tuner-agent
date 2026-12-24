@@ -1,3 +1,4 @@
+import { formatActions } from "./policy-path-labels.ts";
 import { STAGE_KEYS } from "../types/reply-policy.ts";
 import {
   FACT_GATE_MODE_LABELS,
@@ -69,7 +70,8 @@ export function summarizePolicyForOperator(
     const stageLines: string[] = [];
     for (const stageKey of STAGE_KEYS) {
       const stage = asRecord(stageGoals[stageKey]);
-      const ctaStrategy = readString(stage, "ctaStrategy");
+      const actions = stage?.["actions"];
+      const ctaStrategy = Array.isArray(actions) && actions.length ? formatActions(actions) : readString(stage, "ctaStrategy");
       if (ctaStrategy === undefined) {
         continue;
       }

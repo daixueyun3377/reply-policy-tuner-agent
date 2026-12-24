@@ -1,5 +1,7 @@
 import { defineTool } from "@roll-agent/sdk";
 import { z } from "zod";
+import { currentPolicy } from "../services/action-check.ts";
+import { checkActions } from "../policy-actions.ts";
 import { validatePolicy } from "../services/reply-authority-client.ts";
 import { translateRasHttpError } from "../ras-errors.ts";
 
@@ -46,8 +48,10 @@ export const validatePolicyTool = defineTool({
       throw new Error("验证策略成功但响应数据为空");
     }
 
+    const errors = checkActions(await currentPolicy(input.tenantId), input.policy, data.policy, undefined, true);
     return {
-      valid: true,
+      valid: !errors.length,
+      ...(errors.length ? { errors } : {}),
       tenantId: data.tenantId,
       source: data.source,
       policyVersion: data.policyVersion,

@@ -1,5 +1,6 @@
 import type { PolicyDiffEntry } from "../types/reply-policy.ts";
-import { formatDiffValue, policyPathToLabel } from "./policy-path-labels.ts";
+import { actionPatch } from "../policy-actions.ts";
+import { formatActions, formatDiffValue, policyPathToLabel } from "./policy-path-labels.ts";
 
 /**
  * 生成运营侧「策略对比」Markdown 表格（修改前 vs 修改后）。
@@ -12,7 +13,7 @@ export function formatPolicyComparisonTable(
   }
 
   const header = "| 项目 | 修改前 | 修改后 |\n| --- | --- | --- |";
-  const body = rows.map((row) => `| ${row.label} | ${row.before} | ${row.after} |`).join("\n");
+  const body = rows.map((row) => `| ${row.label} | ${escapeTableCell(row.before)} | ${escapeTableCell(row.after)} |`).join("\n");
   return `${header}\n${body}`;
 }
 
@@ -22,11 +23,10 @@ export function formatPolicyComparisonTable(
 export function buildPolicyComparisonRowsFromDiff(
   diff: ReadonlyArray<PolicyDiffEntry>,
 ): Array<{ label: string; before: string; after: string }> {
-  return diff.map((entry) => ({
-    label: policyPathToLabel(entry.path),
-    before: formatDiffValue(entry.before),
-    after: formatDiffValue(entry.after),
-  }));
+  return diff.map(({ path, before, after }) => {
+    const format = path.endsWith(".actions") ? formatActions : formatDiffValue;
+    return { label: policyPathToLabel(path), before: format(before), after: format(after) };
+  });
 }
 
 /**
@@ -67,6 +67,13 @@ export function buildPolicyComparisonRowsFromPatch(patch: Record<string, unknown
 }> {
   const rows: Array<{ label: string; before: string; after: string }> = [];
 
+  for (const [key, stage] of Object.entries(actionPatch(patch))) {
+    if (stage.actions) rows.push({
+      label: policyPathToLabel(`stageGoals.${key}.actions`),
+      before: "（见当前策略）",
+      after: formatActions(stage.actions),
+    });
+  }
   const persona = patch["persona"];
   if (typeof persona === "object" && persona !== null) {
     for (const [key, value] of Object.entries(persona as Record<string, unknown>)) {

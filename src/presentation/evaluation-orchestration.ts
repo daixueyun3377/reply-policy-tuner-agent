@@ -49,6 +49,7 @@ export type EvaluationGateDecision = {
 };
 
 export type EvaluationCaseScopeOptions = {
+  readonly blockingIssues?: readonly string[];
   readonly generalRegressionCaseIds?: ReadonlySet<string>;
 };
 
@@ -117,7 +118,7 @@ export function deriveEvaluationGateDecision(
 ): EvaluationGateDecision {
   const draftFailed = data.summary.draftFailures > 0 ||
     data.cases.some(({ draft }) => replyUnavailable(draft));
-  let explicitHardBlocked = draftFailed;
+  let explicitHardBlocked = draftFailed || !!options.blockingIssues?.length;
   let explicitFactBlocked = false;
   let historicalHardIssues = 0;
   let historicalFactIssues = 0;
@@ -207,6 +208,7 @@ export function deriveEvaluationOrchestration(
   if (publishBlocked) {
     action = "rollback_to_propose";
     const reasons: string[] = [];
+    if (options.blockingIssues?.length) reasons.push(...options.blockingIssues);
     if (gateDecision.draftFailed) {
       reasons.push("草稿未能交付");
     } else if (gateDecision.hardBlocked) {
@@ -238,6 +240,7 @@ export function deriveEvaluationOrchestration(
         : "Hard Gate、Fact Verification 与 Judge（若启用）均已通过。展示评估结论与对比后，调用 update_policy 获取文字保存确认，并提示用户回复「确认保存」或「取消」；写入成功前不得宣称已更新。";
   }
 
+  if (!publishBlocked) guidance = "先核对终稿、目标和影响范围。只读或未通过验收时停止。仅允许保存时适用以下说明。" + guidance;
   const requiresExplicitPublishConfirmation = mandatoryPublishReady && !publishBlocked;
 
   return {

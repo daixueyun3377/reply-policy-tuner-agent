@@ -1,12 +1,29 @@
+import { factExcerpt } from "../fact-excerpt.ts";
 import { z } from "zod";
 
 // ========== StageGoalPolicy ==========
+
+const when = z.object({
+  firstTurn: z.boolean().optional(),
+  locationMissing: z.boolean().optional(),
+  jobSearchReason: z.string().min(1).optional(),
+  ageGateStatus: z.string().min(1).optional(),
+}).strict().optional();
+
+export const PolicyActionSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("ask_schedule"), topic: z.string().trim().min(1).max(64), when }).strict(),
+  z.object({ type: z.literal("invite_location"), when }).strict(),
+  z.object({ type: z.literal("invite_wechat"), when }).strict(),
+]);
+export const ActionsSchema = z.array(PolicyActionSchema).max(8);
+export type PolicyAction = z.infer<typeof PolicyActionSchema>;
 
 export const StageGoalPolicySchema = z.object({
   description: z.string().optional(),
   primaryGoal: z.string(),
   successCriteria: z.array(z.string()),
   ctaStrategy: z.string(),
+  actions: ActionsSchema.optional(),
   disallowedActions: z.array(z.string()).optional(),
 });
 
@@ -209,11 +226,33 @@ export type ValidatePatchResponse = z.infer<typeof ValidatePatchResponseSchema>;
 
 // ========== Preview Reply ==========
 
+const EvaluationDiagnosticsSchema = z.object({
+  jobSearchReason: z.string().nullish(),
+  selectedActions: z.array(z.string()).optional(),
+  semanticChecks: z.unknown().optional(),
+  retrieval: z.object({
+    contextNeeds: z.unknown().optional(),
+    candidateOrderHash: z.string().nullish(),
+    displayedFactsHash: z.string().nullish(),
+  }).nullish(),
+  deliverable: z.boolean().optional(),
+  initialGateViolations: z.array(z.string()).optional(),
+  initialBlockingCodes: z.array(z.string()).optional(),
+  finalBlockingGateCodes: z.array(z.string()).optional(),
+  finalAdvisoryCodes: z.array(z.string()).optional(),
+  rewrites: z.unknown().optional(),
+  failure: z.object({
+    stage: z.string().optional(),
+    reason: z.string().optional(),
+    blockingCodes: z.array(z.string()).optional(),
+  }).nullish(),
+});
+
 export const PreviewReplySchema = z.object({
   suggestedReply: z.string(),
   confidence: z.number().optional(),
   stage: z.string(),
-  diagnostics: z.record(z.unknown()).optional(),
+  diagnostics: EvaluationDiagnosticsSchema.optional(),
 });
 
 export type PreviewReply = z.infer<typeof PreviewReplySchema>;
@@ -239,28 +278,27 @@ export const EvaluateFactIssueSchema = z.object({
   expected: z.string().optional(),
 });
 
-const EvaluationDiagnosticsSchema = z.object({
-  jobSearchReason: z.string().nullish(),
-  deliverable: z.boolean().optional(),
-  initialGateViolations: z.array(z.string()).optional(),
-  initialBlockingCodes: z.array(z.string()).optional(),
-  finalBlockingGateCodes: z.array(z.string()).optional(),
-  finalAdvisoryCodes: z.array(z.string()).optional(),
-  rewrites: z.unknown().optional(),
-  failure: z.object({
-    stage: z.string().optional(),
-    reason: z.string().optional(),
-    blockingCodes: z.array(z.string()).optional(),
-  }).nullish(),
+// 只保留岗位序号与脱敏薪资片段，不返回原始候选列表。检索命中不能证明在招。
+const JobSummary = z.object({
+  searchReason: z.string().nullish(),
+  candidateCount: z.number().int().nonnegative().nullish(),
+  salaryEvidence: z.array(z.object({ position: z.number(), excerpt: z.string().transform(factExcerpt) })).optional(),
 });
-
-// 只保留检索状态和数量，避免将完整岗位和候选人证据带入工具输出。
-const SearchSummarySchema = z.object({
+const CandidateSalary = z.object({ facts: z.object({ salary: z.string() }) });
+export const SearchDiagnosticSchema = z.object({
   jobSearchReason: z.string().nullish(),
-  jobEvidence: z.object({
-    searchReason: z.string().nullish(),
-    candidateCount: z.number().int().nonnegative().nullish(),
-  }).nullish(),
+  jobEvidence: JobSummary.nullish(),
+});
+const SearchSummarySchema = SearchDiagnosticSchema.extend({
+  jobEvidence: z.preprocess(value => {
+    if (!value || typeof value !== "object" || !("candidates" in value) || !Array.isArray(value.candidates)) return value;
+    const salaryEvidence = value.candidates.slice(0, 8).flatMap((row, index) => {
+      const parsed = CandidateSalary.safeParse(row);
+      const excerpt = factExcerpt(parsed.data?.facts.salary.split("综合薪资")[0]);
+      return excerpt ? [{ position: index + 1, excerpt }] : [];
+    });
+    return { ...value, salaryEvidence };
+  }, JobSummary).nullish(),
 }).nullish();
 
 export const EvaluateReplyResultSchema = z.object({
@@ -354,6 +392,7 @@ export const EvaluateTargetSchema = z.object({
 export type EvaluateTarget = z.infer<typeof EvaluateTargetSchema>;
 
 export const BuiltCaseSchema = z.object({
+  explicitJobInquiry: z.boolean().describe("按候选人当轮原话和上下文判断是否明确询问在招、岗位或岗位详情。仅打招呼、报位置或告知出勤意愿填 false。"),
   caseId: z.string(),
   role: z.enum(["primary", "regression"]),
   regressionScope: z.enum(["related", "general"]).optional(),
@@ -370,6 +409,12 @@ export type BuiltCase = z.infer<typeof BuiltCaseSchema>;
 // ========== Preview Policy Effect (tool output shape) ==========
 
 export const PreviewPolicyEffectResponseSchema = z.object({
+  basePolicyVersion: z.string(),
+  draftPolicyVersion: z.string(),
+  recruiterUsername: z.string(),
+  baseStage: z.string(),
+  baseDiagnostics: EvaluationDiagnosticsSchema.optional(),
+  draftDiagnostics: EvaluationDiagnosticsSchema.optional(),
   currentReply: z.string(),
   previewReply: z.string(),
   stage: z.string(),

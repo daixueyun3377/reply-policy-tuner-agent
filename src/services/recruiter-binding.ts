@@ -107,7 +107,7 @@ function recruiterCandidates(explicitUsername: string | undefined): readonly str
   const candidates: string[] = [];
 
   if (explicitUsername !== undefined && explicitUsername.length > 0) {
-    candidates.push(explicitUsername);
+    return [explicitUsername];
   }
 
   if (configured !== undefined && !candidates.includes(configured)) {
